@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from conda_smithy.linter.messages.base import LinterMessage
+from conda_smithy.linter.messages.location import find_value_lines, get_node
 
 if TYPE_CHECKING:
     from typing import Self
@@ -26,6 +27,12 @@ class MaintainerMissing(LinterMessage):
 
     kind = "lint"
     identifier = "CF-001"
+
+    def locate(self, meta):
+        return find_value_lines(
+            get_node(meta, "extra", "recipe-maintainers"), self.maintainer
+        )
+
     message = 'Recipe maintainer ${team_or}"${maintainer}" does not exist'
     maintainer: str
     path: str = "recipe/(meta|recipe).yaml"
@@ -170,6 +177,12 @@ class InconclusiveMaintainerCheck(LinterMessage):
 
     kind = "lint"
     identifier = "CF-008"
+
+    def locate(self, meta):
+        return find_value_lines(
+            get_node(meta, "extra", "recipe-maintainers"), self.maintainer
+        )
+
     added_in = "2026.6.14"
     message = (
         'Could not verify that recipe maintainer ${team_or}"${maintainer}" '

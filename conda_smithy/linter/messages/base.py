@@ -9,19 +9,9 @@ from dataclasses import MISSING, asdict, dataclass, field, fields
 from functools import partial
 from inspect import cleandoc
 from string import Template
-from typing import ClassVar, Literal, NamedTuple, Self
+from typing import Any, ClassVar, Literal, Self
 
-
-class LineRange(NamedTuple):
-    """An inclusive, 1-based range of lines in a linted file."""
-
-    start: int
-    end: int
-
-    def __str__(self) -> str:
-        if self.start == self.end:
-            return f"L{self.start}"
-        return f"L{self.start}-L{self.end}"
+from conda_smithy.linter.messages.location import LineRange, find_lines
 
 
 class _ClassOrInstanceMethod:
@@ -77,11 +67,34 @@ class LinterMessage:
     #: conda-smithy version where the message was deprecated
     deprecated_in: ClassVar[str] = ""
 
+    #: Where in the recipe this kind of message points to, as a path of keys
+    #: (e.g. `("about", "license")`). Used by the default `locate()`: when the
+    #: full path does not exist, the deepest existing section is used instead, so
+    #: e.g. a missing `build/number` spans the `build` section.
+    location: ClassVar[tuple[str | int, ...]] = ()
+
     #: Lines of the linted file where the problem was found (1-based, inclusive), if
     #: known. For problems with a whole section, this spans the whole section. An `int`
     #: is accepted for a single line. Not part of the rendered message; see
     #: `with_line_no()` for a prefixed version.
+    #:
+    #: Usually left unset when creating a message: the linter fills it in from
+    #: `locate()`. Pass it explicitly only when the lines cannot be found from the
+    #: parsed recipe (e.g. problems found by reading the recipe file as text).
     line_no: LineRange | None = field(default=None, compare=False)
+
+    def locate(self, meta: Any) -> LineRange | None:
+        """
+        Find the lines of the recipe this message is about, given the parsed
+        recipe (`meta`, from a ruamel.yaml round-trip load). Returns `None` if unknown.
+
+        Called by the linter for messages created without a `line_no`. By default
+        this looks up `location`; override it when the location depends on the
+        message's attributes, e.g. with `find_value_lines(meta, self.requirement)`.
+        """
+        if self.location:
+            return find_lines(meta, *self.location)
+        return None
 
     def __setattr__(self, name, value) -> None:
         # normalize `line_no` both in `__init__` and on later assignment

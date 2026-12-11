@@ -71,8 +71,7 @@ def _lint_recipe_tests(
                 else:
                     no_test_hints.append(
                         msg.r.RecommendedTests(
-                            output=output.get("package", {}).get("name", "???"),
-                            line_no=find_lines(output),
+                            output=output.get("package", {}).get("name", "???")
                         )
                     )
             if has_outputs_test:

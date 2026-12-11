@@ -10,6 +10,7 @@ import conda_smithy.lint_recipe as linter
 from conda_smithy.linter import messages as msg
 from conda_smithy.linter.messages.base import LineRange
 from conda_smithy.linter.utils import (
+    _with_locations,
     find_lines,
     find_text_lines,
     find_value_lines,
@@ -97,7 +98,6 @@ def test_main_prefixes_lints_with_lines_v0(tmp_path):
     recipe_dir = _write(tmp_path, "meta.yaml", META_YAML)
     lints, hints = linter.main(str(recipe_dir), return_hints=True)
 
-    import pdb; pdb.set_trace()
     # single-line problems
     assert _lines_of(lints, "please add a sha256") == "L8"
     assert _lines_of(lints, "recipe license cannot be unknown") == "L24"
@@ -290,3 +290,83 @@ def test_find_text_lines():
 def test_span_lines():
     assert span_lines(LineRange(3, 4), None, LineRange(1, 2)) == LineRange(1, 4)
     assert span_lines(None, None) is None
+
+
+LOCATE_META = """
+    package:
+      name: foo
+      version: 1.0
+    requirements:
+      host:
+        - python
+      run:
+        - python >=3.8
+        - numpy>=1
+    about:
+      license: MIT
+    extra:
+      recipe-maintainers:
+        - alice
+        - bob
+"""
+
+
+@pytest.fixture
+def locate_meta():
+    return get_yaml().load(textwrap.dedent(LOCATE_META).lstrip("\n"))
+
+
+@pytest.mark.parametrize(
+    "message, expected",
+    [
+        # static `location`s
+        (msg.r.UnknownLicense(), (11, 11)),
+        # ... falling back to the section when the key is missing
+        (msg.r.BuildNumberMissing(), None),  # no `build` section at all
+        (msg.r.MissingAboutItem(item="home"), (10, 11)),
+        (msg.r.PythonLowerBound(), (7, 9)),
+        # `locate()` overrides using the message's attributes
+        (
+            msg.r.RequirementSeparateNameVersion(
+                section="run", requirement="numpy>=1", name="numpy", pin=">=1"
+            ),
+            (9, 9),
+        ),
+        (msg.cf.MaintainerMissing(maintainer="bob"), (15, 15)),
+        (
+            msg.r.VersionParsedAsFloat(
+                key="package.version", value=1.0, recipe_version=0
+            ),
+            (3, 3),
+        ),
+        (msg.r.UnexpectedSection(section="extra"), (12, 15)),
+        # messages without a location
+        (msg.r.RequiredTests(), None),
+    ],
+)
+def test_locate(locate_meta, message, expected):
+    assert message.locate(locate_meta) == (LineRange(*expected) if expected else None)
+
+
+def test_with_locations(locate_meta):
+    explicit = msg.r.UnknownLicense(line_no=1)
+    located = msg.r.UnknownLicense()
+    unlocated = msg.r.RequiredTests()
+    messages = list(
+        _with_locations([explicit, located, unlocated], locate_meta, LineRange(5, 6))
+    )
+    # an explicit `line_no` wins over `locate()`, which wins over the default
+    assert [m.line_no for m in messages] == [
+        LineRange(1, 1),
+        LineRange(11, 11),
+        LineRange(5, 6),
+    ]
+
+
+def test_with_locations_survives_locate_errors(monkeypatch, locate_meta):
+    def broken(self, meta):
+        raise RuntimeError("oops")
+
+    monkeypatch.setattr(msg.r.UnknownLicense, "locate", broken)
+    (message,) = _with_locations([msg.r.UnknownLicense()], locate_meta)
+    assert message.line_no is None

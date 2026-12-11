@@ -2,12 +2,20 @@
 Messages concerning recipe files (`meta.yaml`, `recipe.yaml`).
 """
 
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, ClassVar, Literal, Self, TypeAlias
 
 from rattler_build_conda_compat.jinja.jinja import render_recipe_with_context
 
 from conda_smithy.linter.messages.base import LinterMessage
+from conda_smithy.linter.messages.location import (
+    find_lines,
+    find_value_lines,
+    get_node,
+    span_lines,
+)
 
 CATEGORIES = {
     "R": "All recipe versions",
@@ -15,6 +23,11 @@ CATEGORIES = {
     "R1": "Recipe v1 (`recipe.yaml`)",
 }
 RECIPE_VERSIONS: TypeAlias = Literal[0, 1]
+
+
+def _name_section(meta) -> str:
+    """Where the name and version are: `recipe` in v1 multi-output recipes, else `package`."""
+    return "recipe" if isinstance(meta, Mapping) and "recipe" in meta else "package"
 
 
 @dataclass(kw_only=True)
@@ -69,6 +82,10 @@ class UnexpectedSection(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-000"
+
+    def locate(self, meta):
+        return find_lines(meta, self.section)
+
     message = "The top level meta key ${section} is unexpected"
     section: str
 
@@ -107,6 +124,13 @@ class SectionOrder(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-001"
+
+    def locate(self, meta):
+        # the first section out of place
+        present = [section for section in meta if section in self.order]
+        misplaced = next((a for a, b in zip(present, self.order) if a != b), None)
+        return find_lines(meta, misplaced) if misplaced is not None else None
+
     message = "The top level meta keys are in an unexpected order. Expecting ${order}."
     order: list[str]
 
@@ -123,6 +147,11 @@ class MissingAboutItem(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-002"
+
+    def locate(self, meta):
+        # the item if present (but empty), else the whole `about` section
+        return find_lines(meta, "about", self.item)
+
     message = "The ${item} item is expected in the about section."
     item: str
 
@@ -135,6 +164,7 @@ class NoMaintainers(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-003"
+    location = ("extra", "recipe-maintainers")
     message = (
         "The recipe could do with some maintainers listed in "
         "the `extra/recipe-maintainers` section."
@@ -149,6 +179,7 @@ class MaintainersMustBeList(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-004"
+    location = ("extra", "recipe-maintainers")
     message = "Recipe maintainers should be a json list."
 
 
@@ -171,6 +202,16 @@ class RecommendedTests(LinterMessage, _AnyRecipeMessage):
 
     kind = "hint"
     identifier = "R-006"
+
+    def locate(self, meta):
+        for i, output in enumerate(get_node(meta, "outputs") or []):
+            if isinstance(output, Mapping) and self.output in (
+                output.get("name"),
+                get_node(output, "package", "name"),
+            ):
+                return find_lines(meta, "outputs", i)
+        return None
+
     message = "It looks like the '${output}' output doesn't have any tests."
     output: str
 
@@ -183,6 +224,7 @@ class UnknownLicense(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-007"
+    location = ("about", "license")
     message = "The recipe license cannot be unknown."
 
 
@@ -194,6 +236,7 @@ class BuildNumberMissing(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-008"
+    location = ("build", "number")
     message = "The recipe must have a `build/number` section."
 
 
@@ -206,6 +249,7 @@ class RequirementsOrder(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-009"
+    location = ("requirements",)
     message = (
         "The `requirements/` sections should be defined "
         "in the following order: ${expected}; instead saw: ${seen}."
@@ -228,6 +272,7 @@ class LicenseFieldMentionsLicense(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-010"
+    location = ("about", "license")
     message = 'The recipe `license` should not include the word "License".'
 
 
@@ -269,6 +314,7 @@ class LicenseFamily(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-013"
+    location = ("about", "license_file")
     message = "license_file entry is missing, but is required."
 
 
@@ -284,6 +330,10 @@ class InvalidPackageName(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-014"
+
+    def locate(self, meta):
+        return find_lines(meta, _name_section(meta), "name")
+
     message = (
         "Recipe name has invalid characters. only lowercase alpha, "
         "numeric, underscores, hyphens and dots allowed"
@@ -298,6 +348,10 @@ class MissingVersion(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-015"
+
+    def locate(self, meta):
+        return find_lines(meta, _name_section(meta), "version")
+
     message = "Package version is missing."
 
 
@@ -309,6 +363,10 @@ class InvalidVersion(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-016"
+
+    def locate(self, meta):
+        return find_lines(meta, _name_section(meta), "version")
+
     message = "Package version ${version} doesn't match conda spec: ${error}"
     version: str
     error: str
@@ -322,6 +380,10 @@ class PinnedNumpy(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-017"
+
+    def locate(self, meta):
+        return find_value_lines(get_node(meta, "requirements", "build"), "numpy x.x")
+
     message = (
         "Using pinned numpy packages is a deprecated pattern. Consider "
         "using the method outlined "
@@ -342,6 +404,16 @@ class UnexpectedSubsection(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-018"
+
+    def locate(self, meta):
+        section = get_node(meta, self.section)
+        if isinstance(section, Sequence) and not isinstance(section, str):
+            # `source` / `outputs` lists: the first entry with that subsection
+            for i, entry in enumerate(section):
+                if isinstance(entry, Mapping) and self.subsection in entry:
+                    return find_lines(meta, self.section, i, self.subsection)
+        return find_lines(meta, self.section, self.subsection)
+
     message = (
         "The ${section} section contained an unexpected subsection name. "
         "${subsection} is not a valid subsection name."
@@ -373,6 +445,7 @@ class NoarchValue(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-020"
+    location = ("build", "noarch")
     valid: ClassVar[list[str]] = ["python", "generic"]
     # Note that null and none literals are accepted by rattler-build, but not by the linter
     # A jinja expression is required outside python and generic
@@ -452,6 +525,10 @@ class RequirementJoinVersionOperator(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-021"
+
+    def locate(self, meta):
+        return find_value_lines(meta, self.requirement)
+
     message = (
         "``requirements: ${section}: ${requirement}`` should not "
         "contain a space between relational operator and the version, i.e. "
@@ -472,6 +549,10 @@ class RequirementSeparateNameVersion(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-022"
+
+    def locate(self, meta):
+        return find_value_lines(meta, self.requirement)
+
     message = (
         "``requirements: ${section}: ${requirement}`` must "
         "contain a space between the name and the pin, i.e. "
@@ -492,6 +573,13 @@ class LanguageHostRun(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-023"
+
+    def locate(self, meta):
+        return find_value_lines(
+            get_node(meta, "requirements", "host"),
+            lambda req: isinstance(req, str) and req.partition(" ")[0] == self.language,
+        )
+
     message = "If ${language} is a host requirement, it should be a run requirement."
     language: str
 
@@ -506,6 +594,16 @@ class LanguageHostRunUnpinned(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-024"
+
+    def locate(self, meta):
+        def is_constrained(req) -> bool:
+            if not isinstance(req, str):
+                return False
+            name, _, constraint = req.partition(" ")
+            return name == self.language and constraint.startswith((">", "<"))
+
+        return find_value_lines(get_node(meta, "requirements"), is_constrained)
+
     message = (
         "Non noarch packages should have ${language} requirement "
         "without any version constraints."
@@ -541,6 +639,7 @@ class PythonLowerBound(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-026"
+    location = ("requirements", "run")
     message = (
         "noarch: python recipes are required to have a lower bound "
         "on the python version. Typically this means putting "
@@ -565,6 +664,22 @@ class PinSubpackagePinCompatible(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-027"
+
+    def locate(self, meta):
+        # v0 recipes are parsed after rendering the pins to "<kind>_pin <name>" stubs
+        stub = (
+            "compatible_pin " if self.in_use == "pin_compatible" else "subpackage_pin "
+        )
+
+        def is_pin(value) -> bool:
+            if not isinstance(value, str):
+                return False
+            if value.startswith(stub):
+                return value[len(stub) :].strip() == self.pin
+            return self.in_use in value and self.pin in value
+
+        return find_value_lines(meta, is_pin)
+
     message = (
         "${should_use} should be used instead of ${in_use} for `${pin}` "
         "because it is ${what} known outputs of this recipe: ${subpackages}."
@@ -649,6 +764,7 @@ class RustLicenses(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-031"
+    location = ("requirements", "build")
     message = (
         "Rust packages must include the licenses of the Rust dependencies. "
         "For more info, visit: https://conda-forge.org/docs/maintainer/adding_pkgs/#rust"
@@ -663,6 +779,7 @@ class GoLicenses(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-032"
+    location = ("requirements", "build")
     message = (
         "Go packages must include the licenses of the Go dependencies. "
         "For more info, visit: https://conda-forge.org/docs/maintainer/adding_pkgs/#go"
@@ -697,6 +814,12 @@ class StdlibSysroot(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-034"
+
+    def locate(self, meta):
+        return find_value_lines(
+            meta, lambda req: isinstance(req, str) and req.startswith("sysroot_linux")
+        )
+
     message = (
         "You're setting a requirement on sysroot_linux-<arch> directly; this should "
         'now be done by adding a build dependence on `${dollar}{{ stdlib("c") }}`, and '
@@ -718,6 +841,12 @@ class StdlibMacos(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-035"
+
+    def locate(self, meta):
+        return find_value_lines(
+            meta, lambda req: isinstance(req, str) and req.startswith("__osx >")
+        )
+
     message = (
         "You're setting a constraint on the `__osx` virtual package directly; this "
         'should now be done by adding a build dependence on `${dollar}{{ stdlib("c") }}`, '
@@ -812,6 +941,7 @@ class ExtraFeedstockNameSuffix(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-039"
+    location = ("extra", "feedstock-name")
     message = (
         "The feedstock-name in the `extra` section must not end with "
         "'-feedstock'. The '-feedstock' suffix is automatically appended "
@@ -827,6 +957,15 @@ class VersionParsedAsFloat(LinterMessage, _AnyRecipeMessage):
 
     kind = "lint"
     identifier = "R-040"
+
+    def locate(self, meta):
+        # `key` looks like `outputs[0].package.version`
+        path = [
+            int(part[1:-1]) if part.startswith("[") else part
+            for part in re.findall(r"\[\d+\]|[^.\[\]]+", self.key)
+        ]
+        return find_lines(meta, *path)
+
     key: str
     value: float
     recipe_version: RECIPE_VERSIONS
@@ -944,6 +1083,7 @@ class LicenseSpdx(LinterMessage, _AnyRecipeMessage):
 
     kind = "hint"
     identifier = "R-044"
+    location = ("about", "license")
     message = (
         "License is not an SPDX identifier (or a custom LicenseRef) "
         "nor an SPDX license expression.\n\n"
@@ -964,6 +1104,7 @@ class InvalidLicenseException(LinterMessage, _AnyRecipeMessage):
 
     kind = "hint"
     identifier = "R-045"
+    location = ("about", "license")
     message = (
         "License exception is not an SPDX exception.\n\n"
         "Documentation on acceptable licenses can be found "
@@ -1036,6 +1177,16 @@ class SpaceSeparatedSpecs(LinterMessage, _AnyRecipeMessage):
 
     kind = "hint"
     identifier = "R-048"
+
+    def locate(self, meta):
+        return span_lines(
+            *(
+                find_value_lines(meta, spec)
+                for specs in self.bad_specs.values()
+                for spec in specs
+            )
+        )
+
     message = (
         "${output} output has some malformed specs:\n"
         "${bad_specs_list}\n"
@@ -1065,6 +1216,13 @@ class UsePip(LinterMessage, _AnyRecipeMessage):
 
     kind = "hint"
     identifier = "R-049"
+
+    def locate(self, meta):
+        return find_value_lines(
+            get_node(meta, "build", "script"),
+            lambda line: isinstance(line, str) and "python setup.py install" in line,
+        ) or find_lines(meta, "build", "script")
+
     message = (
         "Whenever possible python packages should use pip. "
         "See https://conda-forge.org/docs/maintainer/adding_pkgs.html#use-pip"
@@ -1082,6 +1240,13 @@ class LegacyPypiUrl(LinterMessage, _AnyRecipeMessage):
 
     kind = "hint"
     identifier = "R-050"
+
+    def locate(self, meta):
+        return find_value_lines(
+            meta,
+            lambda url: isinstance(url, str) and url.startswith("https://pypi.io/"),
+        )
+
     message = (
         "PyPI default URL is now files.pythonhosted.org, and not pypi.io."
         " You may want to update the default source url."
@@ -1115,6 +1280,8 @@ class RedundantPythonMin(LinterMessage, _AnyRecipeMessage):
 
     kind = "hint"
     identifier = "R-052"
+    # in v0 recipes `python_min` is set with jinja, so the linter finds the line itself
+    location = ("context", "python_min")
     added_in = "2026.8"
     message = (
         "The recipe sets `python_min` to ${value}, which is equal or lower "
@@ -1285,6 +1452,10 @@ class LegacyToolchain(LinterMessage, _MetaYamlMessage):
 
     kind = "lint"
     identifier = "R0-006"
+
+    def locate(self, meta):
+        return find_value_lines(get_node(meta, "requirements", "build"), "toolchain")
+
     message = (
         "Using toolchain directly in this manner is deprecated. Consider "
         "using the compilers outlined "
@@ -1302,6 +1473,7 @@ class InvalidLicenseFamily(LinterMessage, _MetaYamlMessage):
 
     kind = "lint"
     identifier = "R0-007"
+    location = ("about", "license_family")
     message = (
         "about/license_family '${license_family}' not allowed. "
         "Allowed families are ${allowed_license_families}."
