@@ -94,10 +94,13 @@ from conda_smithy.linter.utils import (
     CONDA_BUILD_TOOL,
     EXPECTED_SECTION_ORDER,
     RATTLER_BUILD_TOOL,
+    _at_lines,
     _get_all_test_requirements,
     _get_section,
     _lint_recipe_name_str,
+    find_lines,
     find_local_config_file,
+    find_value_lines,
     flatten_v1_if_else,
     load_linter_toml_metadata,
     split_lints_hints,
@@ -223,23 +226,23 @@ def lint_recipe(
 
     for section in major_sections:
         if section not in expected_keys:
-            yield msg.r.UnexpectedSection(section=section)
+            yield msg.r.UnexpectedSection(
+                section=section, line_no=find_lines(meta, section)
+            )
             unexpected_sections.append(section)
 
     for section in unexpected_sections:
         major_sections.remove(section)
 
     # 1: Top level keys in recipe file should have a specific order.
-    yield from _lint_section_order(major_sections, recipe_version)
+    yield from _lint_section_order(major_sections, recipe_version, meta=meta)
 
     # 2: The about section should have a home, license and summary.
-    yield from _lint_about_contents(about_section, recipe_version)
+    yield from _lint_about_contents(about_section, recipe_version, meta=meta)
 
     # 3a: The recipe should have some maintainers.
     # 3b: Maintainers should be a list
-    yield from _lint_recipe_maintainers(
-        extra_section,
-    )
+    yield from _lint_recipe_maintainers(extra_section, meta=meta)
 
     # 3c: feedstock-name should not end with "-feedstock"
     yield from _lint_feedstock_name_not_end_with_feedstock(
@@ -273,13 +276,12 @@ def lint_recipe(
         )
 
     # 7: The build section should have a build number.
-    yield from _lint_build_section_should_have_a_number(
-        build_section,
-    )
+    yield from _lint_build_section_should_have_a_number(build_section, meta=meta)
 
     # 8: The build section should be before the run section in requirements.
     yield from _lint_build_section_should_be_before_run(
         requirements_section,
+        meta=meta,
     )
 
     # 9: Files downloaded should have a hash.
@@ -307,12 +309,13 @@ def lint_recipe(
             yield msg.r.InvalidLicenseFamily(
                 license_family=meta["about"].get("license_family", ""),
                 allowed_license_families=allowed_license_families,
+                line_no=find_lines(meta, "about", "license_family"),
             )
 
     # 12a: License family must be valid (conda-build checks for that)
     license = about_section.get("license", "").lower()
     yield from _lint_license_family_should_be_valid(
-        about_section, license, NEEDED_FAMILIES, recipe_version
+        about_section, license, NEEDED_FAMILIES, recipe_version, meta=meta
     )
 
     # 13: Check that the recipe name is valid
@@ -321,7 +324,12 @@ def lint_recipe(
         if recipe_version == 1
         else package_section.get("name", "").strip()
     )
-    yield from _lint_recipe_name_str(recipe_name, recipe_version=recipe_version)
+    # v1 multi-output recipes keep their name and version under `recipe:`
+    name_section = "recipe" if recipe_version == 1 and "recipe" in meta else "package"
+    yield from _at_lines(
+        _lint_recipe_name_str(recipe_name, recipe_version=recipe_version),
+        find_lines(meta, name_section, "name"),
+    )
 
     # 13b: Report v1 sections that had to be skipped for their shape
     if recipe_version == 1:
@@ -377,14 +385,13 @@ def lint_recipe(
             )
 
     # 19: check version
+    version_line = find_lines(meta, name_section, "version")
     if recipe_version == 1:
-        yield from conda_recipe_v1_linter._lint_package_version(
-            meta,
+        yield from _at_lines(
+            conda_recipe_v1_linter._lint_package_version(meta), version_line
         )
     else:
-        yield from _lint_package_version(
-            package_section,
-        )
+        yield from _at_lines(_lint_package_version(package_section), version_line)
 
     # 20: Jinja2 variable definitions should be nice.
     yield from _lint_jinja_variables_definitions(
@@ -398,7 +405,7 @@ def lint_recipe(
 
     # 22: Single space in pinned requirements
     yield from _lint_single_space_in_pinned_requirements(
-        requirements_section, recipe_version
+        requirements_section, recipe_version, meta=meta
     )
 
     # 23: non noarch builds shouldn't use version constraints on python and r-base
@@ -408,6 +415,7 @@ def lint_recipe(
         build_section,
         noarch_value,
         recipe_version,
+        meta=meta,
     )
 
     # 24: jinja2 variable references should be {{<one space>var<one space>}}
@@ -418,6 +426,7 @@ def lint_recipe(
         run_reqs,
         outputs_section,
         noarch_value,
+        meta=meta,
     )
 
     # 26: pin_subpackage is for subpackages and pin_compatible is for
@@ -439,12 +448,12 @@ def lint_recipe(
 
     # 28: Check that Rust licenses are bundled.
     yield from _lint_rust_licenses_are_bundled(
-        recipe_name, build_requirements, recipe_version=recipe_version
+        recipe_name, build_requirements, recipe_version=recipe_version, meta=meta
     )
 
     # 29: Check that go licenses are bundled.
     yield from _lint_go_licenses_are_bundled(
-        recipe_name, build_requirements, recipe_version=recipe_version
+        recipe_name, build_requirements, recipe_version=recipe_version, meta=meta
     )
 
     # 30: two configuration files present
@@ -755,14 +764,17 @@ def _run_conda_forge_specific(
             exists = _team_exists(maintainer)
         else:
             exists = _maintainer_exists(maintainer)
+        line_no = find_value_lines(extra_section.get("recipe-maintainers"), maintainer)
         if exists is False:
-            yield msg.cf.MaintainerMissing(maintainer=maintainer, path=recipe_fname)
+            yield msg.cf.MaintainerMissing(
+                maintainer=maintainer, path=recipe_fname, line_no=line_no
+            )
         elif exists is None:
             # the existence check could not be completed (e.g. GitHub rate
             # limit); fail the lint and ask for it to be retried rather than
             # risk a false-positive or false-negative
             yield msg.cf.InconclusiveMaintainerCheck(
-                maintainer=maintainer, path=recipe_fname
+                maintainer=maintainer, path=recipe_fname, line_no=line_no
             )
 
     # 3: if the recipe dir is inside the example dir
@@ -806,7 +818,9 @@ def _run_conda_forge_specific(
         dep_hint = specific_hints.get(dep)
         if dep_hint:
             msg.cf.PackageToAvoid(
-                package_hint=dep_hint, path=recipe_fname
+                package_hint=dep_hint,
+                path=recipe_fname,
+                line_no=find_value_lines(meta, rq),
             ).append_if_absent(req_hints, as_string=False)
     yield from req_hints
 
@@ -1113,11 +1127,11 @@ def main(recipe_dir, conda_forge=False, return_hints=False, feedstock_dir=None):
         lint_recipe(meta, recipe_dir, conda_forge, recipe_version=recipe_version)
     )
 
-    results = [x.as_string() for x in lints]
+    results = [x.with_line_no() for x in lints]
     results.extend([_format_validation_msg(err) for err in validation_errors])
 
     if return_hints:
-        hint_strings = [x.as_string() for x in hints]
+        hint_strings = [x.with_line_no() for x in hints]
         hint_strings.extend(validation_hints)
         return results, hint_strings
     else:

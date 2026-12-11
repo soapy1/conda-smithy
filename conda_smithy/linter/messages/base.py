@@ -5,12 +5,40 @@ If you want to add a lint or a hint, this is where you define the
 text, its identifier and the necessary variables.
 """
 
-from dataclasses import MISSING, asdict, fields
+from dataclasses import MISSING, asdict, dataclass, field, fields
+from functools import partial
 from inspect import cleandoc
 from string import Template
-from typing import ClassVar, Literal, Self
+from typing import ClassVar, Literal, NamedTuple, Self
 
 
+class LineRange(NamedTuple):
+    """An inclusive, 1-based range of lines in a linted file."""
+
+    start: int
+    end: int
+
+    def __str__(self) -> str:
+        if self.start == self.end:
+            return f"L{self.start}"
+        return f"L{self.start}-L{self.end}"
+
+
+class _ClassOrInstanceMethod:
+    """
+    Like `classmethod`, but also passes the instance (or `None` when accessed
+    through the class) as the second argument.
+    """
+
+    def __init__(self, func):
+        self.func = func
+        self.__doc__ = func.__doc__
+
+    def __get__(self, instance, owner=None):
+        return partial(self.func, owner or type(instance), instance)
+
+
+@dataclass(kw_only=True)
 class LinterMessage:
     """
     A (templated) message with an identifier.
@@ -49,6 +77,27 @@ class LinterMessage:
     #: conda-smithy version where the message was deprecated
     deprecated_in: ClassVar[str] = ""
 
+    #: Lines of the linted file where the problem was found (1-based, inclusive), if
+    #: known. For problems with a whole section, this spans the whole section. An `int`
+    #: is accepted for a single line. Not part of the rendered message; see
+    #: `with_line_no()` for a prefixed version.
+    line_no: LineRange | None = field(default=None, compare=False)
+
+    def __setattr__(self, name, value) -> None:
+        # normalize `line_no` both in `__init__` and on later assignment
+        if name == "line_no":
+            value = self._as_line_range(value)
+        super().__setattr__(name, value)
+
+    @staticmethod
+    def _as_line_range(value: "LineRange | tuple[int, int] | int | None"):
+        if value is None or isinstance(value, LineRange):
+            return value
+        if isinstance(value, int):
+            return LineRange(value, value)
+        start, end = value
+        return LineRange(start, end)
+
     @classmethod
     def examples(cls) -> list[Self]:
         """
@@ -58,11 +107,16 @@ class LinterMessage:
         """
         return []
 
-    @classmethod
-    def dump(cls) -> dict[str, str | list[str]]:
+    @_ClassOrInstanceMethod
+    def dump(
+        cls, instance: Self | None = None  # noqa: N805 (bound like a classmethod)
+    ) -> dict[str, str | list[str] | None]:
         """
-        Generates a dictionary of static information to make it easy to
-        dump as JSON.
+        Generates a dictionary of information to make it easy to dump as JSON.
+
+        Called on the class, it returns static information about the message.
+        Called on an instance, it also includes `line_no`: the `[start, end]` lines
+        (1-based, inclusive) where that message was found, or `None` if unknown.
         """
         default_path = next(
             (
@@ -72,7 +126,7 @@ class LinterMessage:
             ),
             "",
         )
-        return {
+        dumped = {
             "name": cls.__name__,
             "identifier": cls.identifier,
             "category": cls.category(),
@@ -84,6 +138,10 @@ class LinterMessage:
             "examples": [str(example) for example in cls.examples()],
             "path": default_path,
         }
+        if instance is not None:
+            line_no = instance.line_no
+            dumped["line_no"] = list(line_no) if line_no is not None else None
+        return dumped
 
     @classmethod
     def category(cls) -> str:
@@ -136,6 +194,15 @@ class LinterMessage:
 
     def __str__(self) -> str:
         return self._render()
+
+    def with_line_no(self) -> str:
+        """
+        The rendered message, prefixed with `L<line>: ` or `L<start>-L<end>: `
+        when the lines are known.
+        """
+        if self.line_no is None:
+            return str(self)
+        return f"{self.line_no}: {self}"
 
     # convenience alias; FIXME: remove once we bump major
     # FIXME: Remove usage from append_if_absent too!

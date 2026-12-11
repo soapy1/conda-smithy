@@ -31,6 +31,9 @@ from conda_smithy.linter.utils import (
     _lint_recipe_name_str,
     _wrap_hint,
     _wrap_lint,
+    find_lines,
+    find_text_lines,
+    find_value_lines,
     flatten_v1_if_else,
     get_version_independent,
     is_selector_line,
@@ -49,6 +52,7 @@ logger = logging.getLogger(__name__)
 def _lint_section_order(
     major_sections: list[str],
     recipe_version: int = 0,
+    meta: Optional[Mapping[str, Any]] = None,
 ) -> Generator[LinterMessage]:
     if recipe_version == 0:
         order = EXPECTED_SECTION_ORDER
@@ -61,11 +65,16 @@ def _lint_section_order(
     section_order_sorted = sorted(known_sections, key=order.index)
 
     if known_sections != section_order_sorted:
-        yield msg.r.SectionOrder(order=section_order_sorted)
+        first_misplaced = next(
+            a for a, b in zip(known_sections, section_order_sorted) if a != b
+        )
+        yield msg.r.SectionOrder(
+            order=section_order_sorted, line_no=find_lines(meta, first_misplaced)
+        )
 
 
 def _lint_about_contents(
-    about_section, recipe_version: int = 0
+    about_section, recipe_version: int = 0, meta: Optional[Mapping[str, Any]] = None
 ) -> Generator[LinterMessage]:
     expected_section = [
         "homepage" if recipe_version == 1 else "home",
@@ -75,7 +84,13 @@ def _lint_about_contents(
     for about_item in expected_section:
         # if the section doesn't exist, or is just empty, lint it.
         if not about_section.get(about_item, ""):
-            yield msg.r.MissingAboutItem(item=about_item)
+            # span the `about` section, or just the item if present but empty
+            yield msg.r.MissingAboutItem(
+                item=about_item,
+                line_no=find_lines(meta, "about", about_item)
+                or find_lines(about_section, about_item)
+                or find_lines(about_section),
+            )
 
 
 def _lint_feedstock_name_not_end_with_feedstock(
@@ -83,17 +98,27 @@ def _lint_feedstock_name_not_end_with_feedstock(
 ) -> Generator[LinterMessage]:
     feedstock_name = extra_section.get("feedstock-name", "")
     if feedstock_name and feedstock_name.endswith("-feedstock"):
-        yield msg.r.ExtraFeedstockNameSuffix()
+        yield msg.r.ExtraFeedstockNameSuffix(
+            line_no=find_lines(extra_section, "feedstock-name")
+        )
 
 
-def _lint_recipe_maintainers(extra_section) -> Generator[LinterMessage]:
+def _lint_recipe_maintainers(
+    extra_section, meta: Optional[Mapping[str, Any]] = None
+) -> Generator[LinterMessage]:
+    # the maintainers list, or the whole `extra` section if it is missing
+    line_no = (
+        find_lines(meta, "extra", "recipe-maintainers")
+        or find_lines(extra_section, "recipe-maintainers")
+        or find_lines(extra_section)
+    )
     if not extra_section.get("recipe-maintainers", []):
-        yield msg.r.NoMaintainers()
+        yield msg.r.NoMaintainers(line_no=line_no)
     if not (
         isinstance(extra_section.get("recipe-maintainers", []), Sequence)
         and not isinstance(extra_section.get("recipe-maintainers", []), str)
     ):
-        yield msg.r.MaintainersMustBeList()
+        yield msg.r.MaintainersMustBeList(line_no=line_no)
 
 
 def _lint_recipe_have_tests(
@@ -126,7 +151,9 @@ def _lint_recipe_have_tests(
                         has_outputs_test = True
                     else:
                         no_test_hints.append(
-                            msg.r.RecommendedTests(output=out.get("name", "???"))
+                            msg.r.RecommendedTests(
+                                output=out.get("name", "???"), line_no=find_lines(out)
+                            )
                         )
 
             if has_outputs_test:
@@ -139,7 +166,7 @@ def _lint_recipe_have_tests(
 def _lint_license_cannot_be_unknown(about_section) -> Generator[LinterMessage]:
     license = about_section.get("license", "").lower()
     if "unknown" == license.strip():
-        yield msg.r.UnknownLicense()
+        yield msg.r.UnknownLicense(line_no=find_lines(about_section, "license"))
 
 
 def _lint_selectors_should_be_in_tidy_form(recipe_fname) -> Generator[LinterMessage]:
@@ -166,12 +193,21 @@ def _lint_selectors_should_be_in_tidy_form(recipe_fname) -> Generator[LinterMess
                         else:
                             python_selectors_lint.append(selector_line)
                             py_selector_lines_lint.append(line_number)
+    # `selector_lines` gives 0-based indices; `line_no` is 1-based
     if bad_selectors:
-        yield msg.r.FormattedSelectors(lines=bad_lines)
+        yield msg.r.FormattedSelectors(
+            lines=bad_lines, line_no=(bad_lines[0] + 1, bad_lines[-1] + 1)
+        )
     if python_selectors_hint:
-        yield msg.r.OldPythonSelectorsHint(lines=py_selector_lines_hint)
+        yield msg.r.OldPythonSelectorsHint(
+            lines=py_selector_lines_hint,
+            line_no=(py_selector_lines_hint[0] + 1, py_selector_lines_hint[-1] + 1),
+        )
     if python_selectors_lint:
-        yield msg.r.OldPythonSelectorsLint(lines=py_selector_lines_lint)
+        yield msg.r.OldPythonSelectorsLint(
+            lines=py_selector_lines_lint,
+            line_no=(py_selector_lines_lint[0] + 1, py_selector_lines_lint[-1] + 1),
+        )
 
 
 def _lint_no_comment_selectors(recipe_fname) -> Generator[LinterMessage]:
@@ -181,22 +217,34 @@ def _lint_no_comment_selectors(recipe_fname) -> Generator[LinterMessage]:
             for selector_line, line_number in selector_lines(fh, only_in_comment=True):
                 bad_lines.append(line_number)
     if bad_lines:
-        yield msg.r.NoCommentSelectors(lines=bad_lines)
+        # `selector_lines` gives 0-based indices; `line_no` is 1-based
+        yield msg.r.NoCommentSelectors(
+            lines=bad_lines, line_no=(bad_lines[0] + 1, bad_lines[-1] + 1)
+        )
 
 
-def _lint_build_section_should_have_a_number(build_section) -> Generator[LinterMessage]:
+def _lint_build_section_should_have_a_number(
+    build_section, meta: Optional[Mapping[str, Any]] = None
+) -> Generator[LinterMessage]:
     if build_section.get("number", None) is None:
-        yield msg.r.BuildNumberMissing()
+        # the whole `build` section, including its `build:` line when known
+        yield msg.r.BuildNumberMissing(
+            line_no=find_lines(meta, "build") or find_lines(build_section)
+        )
 
 
 def _lint_build_section_should_be_before_run(
     requirements_section,
+    meta: Optional[Mapping[str, Any]] = None,
 ) -> Generator[LinterMessage]:
     seen_requirements = [k for k in requirements_section if k in REQUIREMENTS_ORDER]
     requirements_order_sorted = sorted(seen_requirements, key=REQUIREMENTS_ORDER.index)
     if seen_requirements != requirements_order_sorted:
-        yield (
-            msg.r.RequirementsOrder(expected=REQUIREMENTS_ORDER, seen=seen_requirements)
+        yield msg.r.RequirementsOrder(
+            expected=REQUIREMENTS_ORDER,
+            seen=seen_requirements,
+            line_no=find_lines(meta, "requirements")
+            or find_lines(requirements_section),
         )
 
 
@@ -207,7 +255,7 @@ def _lint_sources_should_have_hash(
         if "url" in source_section and not (
             {"sha1", "sha256", "md5"} & set(source_section.keys())
         ):
-            yield msg.r.SourceHash()
+            yield msg.r.SourceHash(line_no=find_lines(source_section))
 
 
 def _lint_license_should_not_have_license(about_section) -> Generator[LinterMessage]:
@@ -218,7 +266,9 @@ def _lint_license_should_not_have_license(about_section) -> Generator[LinterMess
         and "licenseref" not in license.lower()
         and "-license" not in license.lower()
     ):
-        yield msg.r.LicenseFieldMentionsLicense()
+        yield msg.r.LicenseFieldMentionsLicense(
+            line_no=find_lines(about_section, "license")
+        )
 
 
 def _lint_should_be_empty_line(meta_fname) -> Generator[LinterMessage]:
@@ -229,9 +279,13 @@ def _lint_should_be_empty_line(meta_fname) -> Generator[LinterMessage]:
         empty_lines = itertools.takewhile(lambda x: x == "", reversed(lines))
         end_empty_lines_count = len(list(empty_lines))
         if end_empty_lines_count > 1:
-            yield msg.r.TooManyEmptyLines(n_lines=end_empty_lines_count - 1)
+            # `lines` ends with the "" after the final newline, which is not a line
+            yield msg.r.TooManyEmptyLines(
+                n_lines=end_empty_lines_count - 1,
+                line_no=(len(lines) - end_empty_lines_count + 1, len(lines) - 1),
+            )
         elif end_empty_lines_count < 1:
-            yield msg.r.TooFewEmptyLines()
+            yield msg.r.TooFewEmptyLines(line_no=len(lines))
 
 
 def _lint_license_family_should_be_valid(
@@ -239,15 +293,18 @@ def _lint_license_family_should_be_valid(
     license: str,
     needed_families: list[str],
     recipe_version: int = 0,
+    meta: Optional[Mapping[str, Any]] = None,
 ) -> Generator[LinterMessage]:
     license_file = about_section.get("license_file", None)
     if not license_file:
+        # the whole `about` section (or the `license_file` key, if present but empty)
+        line_no = find_lines(meta, "about", "license_file") or find_lines(about_section)
         if recipe_version == 1:
-            yield msg.r.LicenseFamily()
+            yield msg.r.LicenseFamily(line_no=line_no)
         else:
             license_family = about_section.get("license_family", license).lower()
             if any(f for f in needed_families if f in license_family):
-                yield msg.r.LicenseFamily()
+                yield msg.r.LicenseFamily(line_no=line_no)
 
 
 @deprecated(
@@ -269,7 +326,7 @@ def lint_recipe_name(
 def _lint_usage_of_legacy_patterns(requirements_section) -> Generator[LinterMessage]:
     build_reqs = requirements_section.get("build", None)
     if build_reqs and ("numpy x.x" in build_reqs):
-        yield msg.r.PinnedNumpy()
+        yield msg.r.PinnedNumpy(line_no=find_value_lines(build_reqs, "numpy x.x"))
 
 
 def _lint_subheaders(major_sections, meta) -> Generator[LinterMessage]:
@@ -278,18 +335,25 @@ def _lint_subheaders(major_sections, meta) -> Generator[LinterMessage]:
         expected_subsections = FIELDS.get(section, [])
         if not expected_subsections:
             continue
-        for subsection in _get_section(meta, section, section_lints):
+        section_content = _get_section(meta, section, section_lints)
+        for subsection in section_content:
             if (
                 section != "source"
                 and section != "outputs"
                 and subsection not in expected_subsections
             ):
-                yield msg.r.UnexpectedSubsection(section=section, subsection=subsection)
+                yield msg.r.UnexpectedSubsection(
+                    section=section,
+                    subsection=subsection,
+                    line_no=find_lines(section_content, subsection),
+                )
             elif section == "source" or section == "outputs":
                 for source_subsection in subsection:
                     if source_subsection not in expected_subsections:
                         yield msg.r.UnexpectedSubsection(
-                            section=section, subsection=source_subsection
+                            section=section,
+                            subsection=source_subsection,
+                            line_no=find_lines(subsection, source_subsection),
                         )
     yield from section_lints
 
@@ -309,6 +373,7 @@ def _lint_noarch(
                 msg.r.NoarchValue(
                     given=noarch_value,
                     recipe_version=recipe_version,
+                    line_no=find_lines(meta, "build", "noarch"),
                 )
             )
 
@@ -358,6 +423,7 @@ def _lint_noarch_and_runtime_dependencies(
                         line_number=line_number,
                         line=line,
                         skips=True,
+                        line_no=line_number,
                     )
                 )
                 break
@@ -375,6 +441,7 @@ def _lint_noarch_and_runtime_dependencies(
                             noarch=noarch_value,
                             line_number=line_number,
                             line=line,
+                            line_no=line_number,
                         )
                     )
                     break
@@ -397,18 +464,25 @@ def _lint_jinja_variables_definitions(meta_fname) -> Generator[LinterMessage]:
                     bad_jinja.append(jinja_line)
                     bad_lines.append(line_number)
         if bad_jinja:
-            yield msg.r.JinjaDefinitions(lines=bad_lines)
+            # `jinja_lines` gives 0-based indices; `line_no` is 1-based
+            yield msg.r.JinjaDefinitions(
+                lines=bad_lines, line_no=(bad_lines[0] + 1, bad_lines[-1] + 1)
+            )
 
 
 def _lint_legacy_usage_of_compilers(build_reqs) -> Generator[LinterMessage]:
     if build_reqs and ("toolchain" in build_reqs):
-        yield msg.r.LegacyToolchain()
+        yield msg.r.LegacyToolchain(line_no=find_value_lines(build_reqs, "toolchain"))
 
 
 def _lint_single_space_in_pinned_requirements(
     requirements_section,
     recipe_version: int = 0,
+    meta: Optional[Mapping[str, Any]] = None,
 ) -> Generator[LinterMessage]:
+    # v1 requirements are flattened into plain lists, so look up lines in the raw recipe
+    locate_in = meta if meta is not None else requirements_section
+
     for section, requirements in requirements_section.items():
         if recipe_version == 1 and section == "ignore_run_exports" and requirements:
             # v1 ignore_run_exports is a dict, but
@@ -470,6 +544,7 @@ def _lint_single_space_in_pinned_requirements(
                         requirement=requirement,
                         name=parts[0],
                         pin="".join(parts[1:]),
+                        line_no=find_value_lines(locate_in, requirement),
                     )
                 )
                 continue
@@ -485,6 +560,7 @@ def _lint_single_space_in_pinned_requirements(
                         requirement=requirement,
                         name=parts[0][:i],
                         pin=parts[0][i:] + "".join(parts[1:]),
+                        line_no=find_value_lines(locate_in, requirement),
                     )
                 )
                 continue
@@ -496,7 +572,11 @@ def _lint_non_noarch_builds(
     build_section,
     noarch_value,
     recipe_version,
+    meta: Optional[Mapping[str, Any]] = None,
 ) -> Generator[LinterMessage]:
+    # v1 requirements are flattened into plain lists, so look up lines in the raw recipe
+    locate_in = meta if meta is not None else requirements_section
+
     check_languages = ["python", "r-base"]
     host_reqs = requirements_section.get("host") or []
     run_reqs = requirements_section.get("run") or []
@@ -512,7 +592,10 @@ def _lint_non_noarch_builds(
                 req for req in run_reqs if req.partition(" ")[0] == str(language)
             ]
             if filtered_host_reqs and not filtered_run_reqs:
-                yield msg.r.LanguageHostRun(language=language)
+                yield msg.r.LanguageHostRun(
+                    language=language,
+                    line_no=find_value_lines(locate_in, filtered_host_reqs[0]),
+                )
             if get_version_independent(build_section, language, recipe_version):
                 continue
             for reqs in [filtered_host_reqs, filtered_run_reqs]:
@@ -521,7 +604,10 @@ def _lint_non_noarch_builds(
                 for req in reqs:
                     constraint = req.split(" ", 1)[1]
                     if constraint.startswith((">", "<")):
-                        yield msg.r.LanguageHostRunUnpinned(language=language)
+                        yield msg.r.LanguageHostRunUnpinned(
+                            language=language,
+                            line_no=find_value_lines(locate_in, req),
+                        )
 
 
 def _lint_jinja_var_references(
@@ -542,20 +628,24 @@ def _lint_jinja_var_references(
                             bad_vars.append(m.group(1).strip())
                             bad_lines.append(i + 1)
         if bad_vars:
-            yield (
-                msg.r.JinjaExpression(recipe_version=recipe_version, lines=bad_lines)
+            yield msg.r.JinjaExpression(
+                recipe_version=recipe_version,
+                lines=bad_lines,
+                line_no=(bad_lines[0], bad_lines[-1]),
             )
 
 
 def _lint_require_lower_bound_on_python_version(
-    run_reqs, outputs_section, noarch_value
+    run_reqs, outputs_section, noarch_value, meta: Optional[Mapping[str, Any]] = None
 ) -> Generator[LinterMessage]:
     if noarch_value == "python" and not outputs_section:
         for req in run_reqs:
             if (req.strip().split()[0] == "python") and (req != "python"):
                 break
         else:
-            yield msg.r.PythonLowerBound()
+            yield msg.r.PythonLowerBound(
+                line_no=find_lines(meta, "requirements", "run")
+            )
 
 
 def _pinned_name(pin: str, filter_pin: str) -> str:
@@ -571,12 +661,28 @@ def _pinned_name(pin: str, filter_pin: str) -> str:
     return pin[len(filter_pin) :].strip()
 
 
+def _find_pin_line(meta, function: str, name: str) -> Optional[int]:
+    """Line of the first `pin_compatible(...)`/`pin_subpackage(...)` call for `name`."""
+
+    def is_pin(value) -> bool:
+        if not isinstance(value, str):
+            return False
+        # v0 values are already rendered to "<subpackage|compatible>_pin <name>" stubs
+        stub = "compatible_pin " if function == "pin_compatible" else "subpackage_pin "
+        if value.startswith(stub):
+            return _pinned_name(value, stub) == name
+        return function in value and name in value
+
+    return find_value_lines(meta, is_pin)
+
+
 def _lint_pin_subpackages(
     meta,
     outputs_section,
     package_section,
     recipe_version: int = 0,
 ) -> Generator[LinterMessage]:
+    raw_meta = meta
     if recipe_version == 1:
         meta = render_recipe_with_context(meta)
         # use the rendered versions here
@@ -609,6 +715,7 @@ def _lint_pin_subpackages(
                     pin=name,
                     subpackages=subpackage_names,
                     is_output=True,
+                    line_no=_find_pin_line(raw_meta, "pin_compatible", name),
                 )
 
         filter_pin = "subpackage_pin "
@@ -621,6 +728,7 @@ def _lint_pin_subpackages(
                     pin=name,
                     subpackages=subpackage_names,
                     is_output=False,
+                    line_no=_find_pin_line(raw_meta, "pin_subpackage", name),
                 )
 
     def check_pins_build_and_requirements(top_level) -> Generator[LinterMessage]:
@@ -657,26 +765,39 @@ def _lint_check_usage_of_whls(meta_fname, noarch_value) -> Generator[LinterMessa
     # ... so raw meta.yaml and regex it is...
     pure_python_wheel_re = re.compile(r".*[:-]\s+(http.*-none-any\.whl)\s+.*")
     wheel_re = re.compile(r".*[:-]\s+(http.*\.whl)\s+.*")
+    pure_python_wheel_lines = []
+    compiled_wheel_lines = []
     if os.path.exists(meta_fname):
         with open(meta_fname, encoding="utf-8") as f:
-            for line in f:
+            for line_number, line in enumerate(f, 1):
                 if match := pure_python_wheel_re.search(line):
                     pure_python_wheel_urls.append(match.group(1))
+                    pure_python_wheel_lines.append(line_number)
                 elif match := wheel_re.search(line):
                     compiled_wheel_urls.append(match.group(1))
+                    compiled_wheel_lines.append(line_number)
         if compiled_wheel_urls:
-            yield msg.r.CompiledWheelsNotAllowed(urls=compiled_wheel_urls)
+            yield msg.r.CompiledWheelsNotAllowed(
+                urls=compiled_wheel_urls,
+                line_no=(compiled_wheel_lines[0], compiled_wheel_lines[-1]),
+            )
         if pure_python_wheel_urls:
+            pure_lines = (pure_python_wheel_lines[0], pure_python_wheel_lines[-1])
             if noarch_value == "python":  # this is ok, just hint
-                yield msg.r.PureWheelsNotAllowedNoarch(urls=pure_python_wheel_urls)
+                yield msg.r.PureWheelsNotAllowedNoarch(
+                    urls=pure_python_wheel_urls, line_no=pure_lines
+                )
             else:
-                yield msg.r.PureWheelsNotAllowed(urls=pure_python_wheel_urls)
+                yield msg.r.PureWheelsNotAllowed(
+                    urls=pure_python_wheel_urls, line_no=pure_lines
+                )
 
 
 def _lint_rust_licenses_are_bundled(
     recipe_name: str | None,
     build_reqs: Optional[list[str]],
     recipe_version: int = 0,
+    meta: Optional[Mapping[str, Any]] = None,
 ) -> Generator[LinterMessage]:
     if not build_reqs:
         return
@@ -691,13 +812,16 @@ def _lint_rust_licenses_are_bundled(
         has_rust = "{{ compiler('rust') }}" in build_reqs
 
     if has_rust and "cargo-bundle-licenses" not in build_reqs:
-        yield msg.r.RustLicenses()
+        yield msg.r.RustLicenses(
+            line_no=find_lines(meta, "requirements", "build") or find_lines(build_reqs)
+        )
 
 
 def _lint_go_licenses_are_bundled(
     recipe_name: str,
     build_reqs: Optional[list[str]],
     recipe_version: int = 0,
+    meta: Optional[Mapping[str, Any]] = None,
 ) -> Generator[LinterMessage]:
     if not build_reqs:
         return
@@ -709,7 +833,10 @@ def _lint_go_licenses_are_bundled(
 
     if has_go:
         if "go-licenses" not in [*build_reqs, recipe_name]:
-            yield msg.r.GoLicenses()
+            yield msg.r.GoLicenses(
+                line_no=find_lines(meta, "requirements", "build")
+                or find_lines(build_reqs)
+            )
 
 
 def _lint_osx_pins(
@@ -844,6 +971,8 @@ def _lint_stdlib(
     lints = []
     outputs = _get_section(meta, "outputs", lints, recipe_version)
     output_reqs = [x.get("requirements", {}) for x in outputs]
+    # line numbers are looked up in `meta`, since `requirements_section` may be a
+    # flattened copy (v1) and v0 renders `{{ compiler('c') }}` to `c_compiler_stub`
 
     # deal with cb2 recipes (no build/host/run distinction)
     if recipe_version == 0:
@@ -880,7 +1009,8 @@ def _lint_stdlib(
         all_contraints_flat = flatten_v1_if_else(all_contraints_flat)
 
     # this check needs to be done per output --> use separate (unflattened) requirements
-    for build_reqs in all_build_reqs:
+    # (`all_build_reqs` holds the top-level build requirements, then each output's)
+    for i, build_reqs in enumerate(all_build_reqs):
         has_compiler = any(pat_compiler_stub.match(rq) for rq in build_reqs)
         stdlib_regex = (
             # we need the C stdlib, not just any invocation of the stdlib jinja
@@ -889,21 +1019,29 @@ def _lint_stdlib(
             else r"\$\{\{ stdlib\(['\"](m2w64_)?c['\"]\)"
         )
         if has_compiler and not any(re.search(stdlib_regex, x) for x in build_reqs):
-            msg.r.StdlibJinja(recipe_version=recipe_version).append_if_absent(
-                lints, as_string=False
-            )
+            # span the build requirements lacking the stdlib; look them up in the
+            # raw recipe, since v1 `build_reqs` are flattened copies without positions
+            parent = meta if i == 0 else outputs[i - 1]
+            msg.r.StdlibJinja(
+                recipe_version=recipe_version,
+                line_no=find_lines(parent, "requirements", "build"),
+            ).append_if_absent(lints, as_string=False)
 
     pat_sysroot = re.compile(r"sysroot_linux.*")
-    if any(pat_sysroot.match(req) for req in all_build_reqs_flat):
-        msg.r.StdlibSysroot(recipe_version=recipe_version).append_if_absent(
-            lints, as_string=False
-        )
+    if sysroot := next(
+        (req for req in all_build_reqs_flat if pat_sysroot.match(req)), None
+    ):
+        msg.r.StdlibSysroot(
+            recipe_version=recipe_version,
+            line_no=find_value_lines(meta, sysroot),
+        ).append_if_absent(lints, as_string=False)
 
     to_check = all_run_reqs_flat + all_contraints_flat
-    if any(req.startswith("__osx >") for req in to_check):
-        msg.r.StdlibMacos(recipe_version=recipe_version).append_if_absent(
-            lints, as_string=False
-        )
+    if osx_req := next((req for req in to_check if req.startswith("__osx >")), None):
+        msg.r.StdlibMacos(
+            recipe_version=recipe_version,
+            line_no=find_value_lines(meta, osx_req),
+        ).append_if_absent(lints, as_string=False)
 
     yield from lints
 
@@ -922,13 +1060,15 @@ def _lint_v1_malformed_sections(meta: dict[str, Any]) -> Generator[LinterMessage
             yield msg.r.MalformedSectionV1(
                 section="tests",
                 detail="expected a list of test elements",
+                line_no=find_lines(meta, "tests"),
             )
         else:
-            for element in tests:
+            for i, element in enumerate(tests):
                 if not isinstance(element, Mapping):
                     yield msg.r.MalformedSectionV1(
                         section="tests",
                         detail=f"`{element}` is not a test element mapping",
+                        line_no=find_lines(tests, i),
                     )
                     break
 
@@ -937,13 +1077,14 @@ def _lint_v1_malformed_sections(meta: dict[str, Any]) -> Generator[LinterMessage
         for name, entries in requirements.items():
             if not isinstance(entries, list):
                 continue
-            for entry in entries:
+            for i, entry in enumerate(entries):
                 if not isinstance(entry, Mapping):
                     continue
                 if "if" in entry and "then" not in entry:
                     yield msg.r.MalformedSectionV1(
                         section=f"requirements.{name}",
                         detail="an `if` has no `then`",
+                        line_no=find_lines(entries, i),
                     )
                     break
                 if "if" not in entry:
@@ -951,6 +1092,7 @@ def _lint_v1_malformed_sections(meta: dict[str, Any]) -> Generator[LinterMessage
                     yield msg.r.MalformedSectionV1(
                         section=f"requirements.{name}",
                         detail=f"`{key}` is a mapping but not an `if`/`then` conditional",
+                        line_no=find_lines(entries, i),
                     )
                     break
 
@@ -1053,27 +1195,35 @@ def _lint_recipe_is_abi3_bool(
     recipe_text: str,
 ) -> Generator[LinterMessage]:
     if IS_AB3_BOOL_RE.search(recipe_text):
-        yield msg.r.PythonIsAbi3Bool()
+        yield msg.r.PythonIsAbi3Bool(
+            line_no=find_text_lines(recipe_text, IS_AB3_BOOL_RE)
+        )
 
 
 def _lint_floats_quoted(
     meta: dict,
     recipe_version: int,
 ) -> Generator[LinterMessage]:
-    def process_recursively(key: str, value: Any) -> Generator[LinterMessage]:
+    def process_recursively(
+        key: str, value: Any, line_no: Optional[int]
+    ) -> Generator[LinterMessage]:
         if isinstance(value, dict):
             for subkey, subvalue in value.items():
-                yield from process_recursively(f"{key}.{subkey}", subvalue)
+                yield from process_recursively(
+                    f"{key}.{subkey}", subvalue, find_lines(value, subkey)
+                )
         elif isinstance(value, list):
             for i, subvalue in enumerate(value):
-                yield from process_recursively(f"{key}[{i}]", subvalue)
+                yield from process_recursively(
+                    f"{key}[{i}]", subvalue, find_lines(value, i)
+                )
         elif isinstance(value, float):
             yield msg.r.VersionParsedAsFloat(
-                key=key, value=value, recipe_version=recipe_version
+                key=key, value=value, recipe_version=recipe_version, line_no=line_no
             )
 
     for key, value in meta.items():
-        yield from process_recursively(key, value)
+        yield from process_recursively(key, value, find_lines(meta, key))
 
 
 def _lint_invalid_workflow_settings(

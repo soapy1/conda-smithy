@@ -18,6 +18,7 @@ from conda_smithy.linter.utils import (
     _lint_recipe_name_str,
     _wrap_hint,
     _wrap_lint,
+    find_lines,
     flatten_v1_if_else,
 )
 
@@ -70,7 +71,8 @@ def _lint_recipe_tests(
                 else:
                     no_test_hints.append(
                         msg.r.RecommendedTests(
-                            output=output.get("package", {}).get("name", "???")
+                            output=output.get("package", {}).get("name", "???"),
+                            line_no=find_lines(output),
                         )
                     )
             if has_outputs_test:
@@ -174,7 +176,7 @@ def _lint_usage_of_selectors_for_noarch(
         has_bad_selector = False
 
         if any(isinstance(req, dict) for req in section_requirements):
-            for req in section_requirements:
+            for i, req in enumerate(section_requirements):
                 if not isinstance(req, dict):
                     continue
                 if section in ("host", "run") and "if" in req:
@@ -192,11 +194,15 @@ def _lint_usage_of_selectors_for_noarch(
                     break
 
             if has_bad_selector:
-                yield msg.r.NoarchSelectorsV1(noarch=noarch_value)
+                yield msg.r.NoarchSelectorsV1(
+                    noarch=noarch_value, line_no=find_lines(section_requirements, i)
+                )
                 break
 
     if "skip" in build_section:
-        yield msg.r.NoarchSelectorsV1(noarch=noarch_value, skips=True)
+        yield msg.r.NoarchSelectorsV1(
+            noarch=noarch_value, skips=True, line_no=find_lines(build_section, "skip")
+        )
 
 
 lint_recipe_tests = _wrap_lint(_lint_recipe_tests, hints=True)

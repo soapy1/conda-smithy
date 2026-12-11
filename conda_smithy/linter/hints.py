@@ -19,11 +19,15 @@ from conda_smithy.linter.utils import (
     VALID_PYTHON_BUILD_BACKENDS,
     _get_all_test_requirements,
     _wrap_hint,
+    find_lines,
     find_local_config_file,
+    find_text_lines,
+    find_value_lines,
     flatten_v1_if_else,
     get_global_pinning_python_min,
     get_version_independent,
     is_selector_line,
+    span_lines,
 )
 from conda_smithy.utils import get_yaml
 
@@ -35,7 +39,13 @@ def _hint_pip_usage(build_section) -> Generator[LinterMessage]:
             scripts = [scripts]
         for script in scripts:
             if "python setup.py install" in script:
-                yield msg.r.UsePip()
+                yield msg.r.UsePip(
+                    line_no=find_value_lines(
+                        build_section["script"],
+                        lambda value: "python setup.py install" in value,
+                    )
+                    or find_lines(build_section, "script")
+                )
 
 
 def _hint_legacy_pypi_url(
@@ -51,7 +61,7 @@ def _hint_legacy_pypi_url(
         source = source_section.get("url", "") or ""
         sources = [source] if isinstance(source, str) else source
         if any(s.startswith("https://pypi.io/") for s in sources):
-            yield msg.r.LegacyPypiUrl()
+            yield msg.r.LegacyPypiUrl(line_no=find_lines(source_section, "url"))
 
 
 def _hint_suggest_noarch(
@@ -214,10 +224,11 @@ def _hint_check_spdx(about_section) -> Generator[LinterMessage]:
             filtered_licenses.append(license)
 
     expected_licenses, expected_exceptions = _spdx_license_list_data()
+    line_no = find_lines(about_section, "license")
     if set(filtered_licenses) - expected_licenses:
-        yield msg.r.LicenseSpdx()
+        yield msg.r.LicenseSpdx(line_no=line_no)
     if set(parsed_exceptions) - expected_exceptions:
-        yield msg.r.InvalidLicenseException()
+        yield msg.r.InvalidLicenseException(line_no=line_no)
 
 
 def _hint_pip_no_build_backend(
@@ -394,12 +405,14 @@ def _hint_redundant_python_min(
     if recipe_version == 1:
         context = meta.get("context")
         declared = context.get("python_min") if isinstance(context, Mapping) else None
+        line_no = find_lines(meta, "context", "python_min")
     else:
         match = re.search(
             r"""{%\s*set\s+python_min\s*=\s*["']([^"']+)["']""",
             recipe_text or "",
         )
         declared = match.group(1) if match else None
+        line_no = recipe_text.count("\n", 0, match.start()) + 1 if match else None
 
     if (
         declared is None
@@ -415,7 +428,7 @@ def _hint_redundant_python_min(
     if global_python_min is not None and VersionOrder(declared) <= VersionOrder(
         global_python_min
     ):
-        yield msg.r.RedundantPythonMin(value=declared)
+        yield msg.r.RedundantPythonMin(value=declared, line_no=line_no)
 
 
 def _python_tests_cover_latest(tests_section, run_reqs):
@@ -678,6 +691,8 @@ def _hint_space_separated_specs(
     outputs_section,
 ) -> Generator[LinterMessage]:
     report = {}
+    # lines of all the offending specs of each output
+    spec_lines = {}
     for req_type, reqs in {
         **requirements_section,
         "test": test_section.get("requires") or (),
@@ -687,6 +702,10 @@ def _hint_space_separated_specs(
         ]
         if bad_specs:
             report.setdefault("top-level", {})[req_type] = bad_specs
+            spec_lines["top-level"] = span_lines(
+                spec_lines.get("top-level"),
+                *(find_value_lines(reqs, spec) for spec in bad_specs),
+            )
     for i, output in enumerate(outputs_section):
         requirements_section = output.get("requirements") or {}
         if not hasattr(requirements_section, "items"):
@@ -700,13 +719,17 @@ def _hint_space_separated_specs(
         }.items():
             bad_specs = [req for req in reqs if not _ensure_spec_space_separated(req)]
             if bad_specs:
-                report.setdefault(output.get("name", f"output {i}"), {})[
-                    req_type
-                ] = bad_specs
+                output_name = output.get("name", f"output {i}")
+                report.setdefault(output_name, {})[req_type] = bad_specs
+                spec_lines[output_name] = span_lines(
+                    spec_lines.get(output_name),
+                    *(find_value_lines(reqs, spec) for spec in bad_specs),
+                )
 
     for output, requirements in report.items():
-
-        yield msg.r.SpaceSeparatedSpecs(output=output, bad_specs=requirements)
+        yield msg.r.SpaceSeparatedSpecs(
+            output=output, bad_specs=requirements, line_no=spec_lines.get(output)
+        )
 
 
 def _ensure_spec_space_separated(spec: str) -> bool:
@@ -812,7 +835,11 @@ def _hint_rattler_build_sp_dir(
 
     text = recipe_text or ""
     if SP_DIR_DEFINITION_RE.search(text) or PREFIX_SITE_PACKAGES_RE.search(text):
-        yield msg.r.RattlerSpdir()
+        line_no = span_lines(
+            find_text_lines(text, SP_DIR_DEFINITION_RE),
+            find_text_lines(text, PREFIX_SITE_PACKAGES_RE),
+        )
+        yield msg.r.RattlerSpdir(line_no=line_no)
 
 
 def _check_pin_overridden(

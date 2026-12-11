@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +32,13 @@ from conda_smithy.linter.utils import (
 from conda_smithy.utils import get_yaml, render_meta_yaml
 
 _thisdir = os.path.abspath(os.path.dirname(__file__))
+
+_LINE_NO_PREFIX = re.compile(r"^L\d+(-L\d+)?: ")
+
+
+def _without_line_no(message: str) -> str:
+    """Strip the `L<line>: ` (or `L<start>-L<end>: `) prefix added by `linter.main`."""
+    return _LINE_NO_PREFIX.sub("", message, count=1)
 
 
 @contextmanager
@@ -91,9 +99,13 @@ def test_stdlib_lint(comp_lang):
         lints, _ = linter.main(recipe_dir, return_hints=True)
         if comp_lang == "go-nocgo":
             # This doesn't need a stdlib
-            assert not any(lint.startswith(expected_message) for lint in lints)
+            assert not any(
+                _without_line_no(lint).startswith(expected_message) for lint in lints
+            )
         else:
-            assert any(lint.startswith(expected_message) for lint in lints)
+            assert any(
+                _without_line_no(lint).startswith(expected_message) for lint in lints
+            )
 
 
 def test_m2w64_stdlib_legal():
@@ -149,9 +161,13 @@ def test_v1_stdlib_hint(comp_lang, quote):
 
         lints, _ = linter.main(recipe_dir, feedstock_dir=recipe_dir, return_hints=True)
         if comp_lang == "go-nocgo":
-            assert not any(lint.startswith(expected_message) for lint in lints)
+            assert not any(
+                _without_line_no(lint).startswith(expected_message) for lint in lints
+            )
         else:
-            assert any(lint.startswith(expected_message) for lint in lints)
+            assert any(
+                _without_line_no(lint).startswith(expected_message) for lint in lints
+            )
 
 
 def test_sysroot_lint():
@@ -168,7 +184,7 @@ def test_sysroot_lint():
                 """)
 
         lints, _ = linter.main(recipe_dir, return_hints=True)
-        assert any(lint.startswith(expected_message) for lint in lints)
+        assert any(lint.startswith(f"L6: {expected_message}") for lint in lints)
 
 
 @pytest.mark.parametrize("where", ["run", "run_constrained"])
@@ -187,7 +203,9 @@ def test_osx_lint(where):
                 """)
 
         lints, _ = linter.main(recipe_dir, return_hints=True)
-        assert any(lint.startswith(expected_message) for lint in lints)
+        assert any(
+            _without_line_no(lint).startswith(expected_message) for lint in lints
+        )
 
 
 def test_stdlib_lints_multi_output():
@@ -227,9 +245,9 @@ def test_stdlib_lints_multi_output():
         exp_stdlib = "This recipe is using a compiler"
         exp_sysroot = "You're setting a requirement on sysroot"
         exp_osx = "You're setting a constraint on the `__osx`"
-        assert any(lint.startswith(exp_stdlib) for lint in lints)
-        assert any(lint.startswith(exp_sysroot) for lint in lints)
-        assert any(lint.startswith(exp_osx) for lint in lints)
+        assert any(_without_line_no(lint).startswith(exp_stdlib) for lint in lints)
+        assert any(_without_line_no(lint).startswith(exp_sysroot) for lint in lints)
+        assert any(_without_line_no(lint).startswith(exp_osx) for lint in lints)
 
 
 @pytest.mark.parametrize("where", ["run", "run_constrained"])
@@ -580,9 +598,11 @@ def test_cbc_osx_lints_variants_yaml(
                 "You are",
                 "In your conda_build_config.yaml",
             ]:
-                assert not any(lint.startswith(slug) for lint in lints)
+                assert not any(
+                    _without_line_no(lint).startswith(slug) for lint in lints
+                )
         else:
-            assert any(lint.startswith(exp_lint) for lint in lints)
+            assert any(_without_line_no(lint).startswith(exp_lint) for lint in lints)
 
 
 def test_duplicated_recipes():
@@ -594,7 +614,10 @@ def test_duplicated_recipes():
 
         # run the linter
         lints = linter.main(recipe_dir)
-        assert any(lint.startswith("Recipe folder contains both") for lint in lints)
+        assert any(
+            _without_line_no(lint).startswith("Recipe folder contains both")
+            for lint in lints
+        )
 
 
 @pytest.mark.parametrize("recipe_version", [0, 1])
@@ -617,7 +640,10 @@ def test_duplicated_recipe_configs(recipe_version):
 
         # run the linter
         lints = linter.main(recipe_dir)
-        assert any(lint.startswith("Found two recipe config") for lint in lints)
+        assert any(
+            _without_line_no(lint).startswith("Found two recipe config")
+            for lint in lints
+        )
 
 
 @pytest.mark.parametrize(
@@ -645,7 +671,10 @@ def test_lint_macdt(recipe_version, config_file):
 
         # run the linter
         lints = linter.main(recipe_dir, conda_forge=True)
-        assert any(lint.startswith("The `MACOSX_DEPLOYMENT_TARGET`") for lint in lints)
+        assert any(
+            _without_line_no(lint).startswith("The `MACOSX_DEPLOYMENT_TARGET`")
+            for lint in lints
+        )
 
 
 def assert_lint(
@@ -1183,13 +1212,16 @@ linter:
                     message = f"Expected lints for '{meta_string}', but didn't get any."
                 self.assertEqual(
                     not is_good,
-                    any(lint.startswith(expected_start) for lint in lints),
+                    any(
+                        _without_line_no(lint).startswith(expected_start)
+                        for lint in lints
+                    ),
                     message,
                 )
                 self.assertEqual(
                     not is_good,
                     any(
-                        lint.startswith(expected_start)
+                        _without_line_no(lint).startswith(expected_start)
                         and f"or selector on line {line_number}" in lint
                         for lint in lints
                     ),
@@ -1362,7 +1394,11 @@ requirements:
                     ) as fh:
                         fh.write("build_win:\n  - true\n  - false\n")
                 lints = linter.main(recipe_dir, feedstock_dir=recipe_dir)
-                return [lint for lint in lints if lint.startswith(expected_start)]
+                return [
+                    lint
+                    for lint in lints
+                    if _without_line_no(lint).startswith(expected_start)
+                ]
 
         self.assertEqual(run(with_cbc=True), [])
         # build_win is an unknown noun without the cbc file, so it should still lint
@@ -1408,7 +1444,10 @@ linter:
                     message = f"Expected lints for '{meta_string}', but didn't get any."
                 self.assertEqual(
                     not is_good,
-                    any(lint.startswith(expected_start) for lint in lints),
+                    any(
+                        _without_line_no(lint).startswith(expected_start)
+                        for lint in lints
+                    ),
                     message,
                 )
 
@@ -1522,7 +1561,10 @@ linter:
                     message = f"Expected hints for '{meta_string}', but didn't get any."
                 self.assertEqual(
                     not is_good,
-                    any(lint.startswith(expected_start) for lint in hints),
+                    any(
+                        _without_line_no(lint).startswith(expected_start)
+                        for lint in hints
+                    ),
                     message,
                 )
 
@@ -1596,7 +1638,10 @@ linter:
                     message = f"Expected hints for '{meta_string}', but didn't get any."
                 self.assertEqual(
                     not is_good,
-                    any(lint.startswith(expected_start) for lint in hints),
+                    any(
+                        _without_line_no(lint).startswith(expected_start)
+                        for lint in hints
+                    ),
                     message,
                 )
 
@@ -2302,7 +2347,9 @@ linter:
             conda_forge=True,
         )
         expected = "Use of `cdt(mesa-libgl-devel)` is deprecated"
-        self.assertTrue(any(hint.startswith(expected) for hint in hints))
+        self.assertTrue(
+            any(_without_line_no(hint).startswith(expected) for hint in hints)
+        )
 
     def test_mpl_base_hint(self):
         meta = {
@@ -2516,7 +2563,10 @@ class TestCliRecipeLint(unittest.TestCase):
                     message = f"Expecting lints for '{jinja_var}', but didn't get any."
                 self.assertEqual(
                     not is_good,
-                    any(lint.startswith(expected_message) for lint in lints),
+                    any(
+                        _without_line_no(lint).startswith(expected_message)
+                        for lint in lints
+                    ),
                     message,
                 )
 
@@ -2566,7 +2616,9 @@ class TestCliRecipeLint(unittest.TestCase):
             open(os.path.join(tmpdir, "conda_build_config.yaml"), "w").close()
 
             lints = linter.main(tmpdir, conda_forge=True)
-            assert any(lint.startswith(expected_message) for lint in lints)
+            assert any(
+                _without_line_no(lint).startswith(expected_message) for lint in lints
+            )
 
 
 def test_lint_no_builds():
@@ -2586,13 +2638,17 @@ def test_lint_no_builds():
                 """)
 
         lints = linter.main(recipe_dir, conda_forge=True)
-        assert any(lint.startswith(expected_message) for lint in lints)
+        assert any(
+            _without_line_no(lint).startswith(expected_message) for lint in lints
+        )
 
         with open(os.path.join(ci_support_dir, "blah.yaml"), "w") as fh:
             fh.write("blah:\n- foo")
 
         lints = linter.main(recipe_dir, conda_forge=True)
-        assert not any(lint.startswith(expected_message) for lint in lints)
+        assert not any(
+            _without_line_no(lint).startswith(expected_message) for lint in lints
+        )
 
 
 def test_lint_duplicate_cfyml():
@@ -2617,7 +2673,9 @@ def test_lint_duplicate_cfyml():
                     """))
 
         lints = linter.main(recipe_dir, conda_forge=True)
-        assert any(lint.startswith(expected_message) for lint in lints)
+        assert any(
+            _without_line_no(lint).startswith(expected_message) for lint in lints
+        )
 
         with open(cfyml, "w") as fh:
             fh.write(textwrap.dedent("""
@@ -2625,7 +2683,9 @@ def test_lint_duplicate_cfyml():
                     """))
 
         lints = linter.main(recipe_dir, conda_forge=True)
-        assert not any(lint.startswith(expected_message) for lint in lints)
+        assert not any(
+            _without_line_no(lint).startswith(expected_message) for lint in lints
+        )
 
 
 def test_cfyml_wrong_os_version():
@@ -2997,8 +3057,8 @@ def test_v1_package_name_version():
         lints, hints = linter.main(str(recipe_dir), return_hints=True)
         lint_1 = "Recipe name has invalid characters. only lowercase alpha, numeric, underscores, hyphens and dots allowed"
         lint_2 = "Package version $!@# doesn't match conda spec: Invalid version '$!@#': invalid character(s)"
-        assert lint_1 in lints
-        assert lint_2 in lints
+        assert f"L5: {lint_1}" in lints
+        assert f"L6: {lint_2}" in lints
 
 
 @pytest.mark.parametrize("remove_top_level", [True, False])
@@ -3277,7 +3337,9 @@ linter:
 
     # make sure we have the expected hints
     for expected_hint in total_expected_hints:
-        assert any(hint.startswith(expected_hint) for hint in hints), hints
+        assert any(
+            _without_line_no(hint).startswith(expected_hint) for hint in hints
+        ), hints
 
     # in this case we should not hint at all
     if not total_expected_hints:
@@ -4162,13 +4224,14 @@ def test_lint_recipe_parses_ok():
                     """))
         lints, hints = linter.main(tmpdir, return_hints=True, conda_forge=True)
         assert not any(
-            lint.startswith(
+            _without_line_no(lint).startswith(
                 "The recipe is not parsable by any of the known recipe parsers"
             )
             for lint in lints
         ), lints
         assert not any(
-            hint.startswith("The recipe is not parsable by parser") for hint in hints
+            _without_line_no(hint).startswith("The recipe is not parsable by parser")
+            for hint in hints
         ), hints
 
 
@@ -4310,17 +4373,21 @@ def test_lint_recipe_parses_forblock():
                     """))
         lints, hints = linter.main(tmpdir, return_hints=True, conda_forge=True)
         assert not any(
-            lint.startswith(
+            _without_line_no(lint).startswith(
                 "The recipe is not parsable by any of the known recipe parsers"
             )
             for lint in lints
         ), lints
         assert not any(
-            hint.startswith("The recipe is not parsable by parser `conda-forge-tick")
+            _without_line_no(hint).startswith(
+                "The recipe is not parsable by parser `conda-forge-tick"
+            )
             for hint in hints
         ), hints
         assert not any(
-            hint.startswith("The recipe is not parsable by parser `conda-souschef")
+            _without_line_no(hint).startswith(
+                "The recipe is not parsable by parser `conda-souschef"
+            )
             for hint in hints
         ), hints
 
@@ -4348,23 +4415,27 @@ def test_lint_recipe_parses_spacing():
                     """))
         lints, hints = linter.main(tmpdir, return_hints=True, conda_forge=True)
         assert not any(
-            lint.startswith(
+            _without_line_no(lint).startswith(
                 "The recipe is not parsable by any of the known recipe parsers"
             )
             for lint in lints
         ), lints
         assert not any(
-            hint.startswith("The recipe is not parsable by parser `conda-forge-tick")
+            _without_line_no(hint).startswith(
+                "The recipe is not parsable by parser `conda-forge-tick"
+            )
             for hint in hints
         ), hints
         assert not any(
-            hint.startswith(
+            _without_line_no(hint).startswith(
                 "The recipe is not parsable by parser `conda-recipe-manager"
             )
             for hint in hints
         ), hints
         assert not any(
-            hint.startswith("The recipe is not parsable by parser `conda-souschef")
+            _without_line_no(hint).startswith(
+                "The recipe is not parsable by parser `conda-souschef"
+            )
             for hint in hints
         ), hints
 
@@ -4392,13 +4463,15 @@ def test_lint_recipe_parses_v1_spacing():
                     """))
         lints, hints = linter.main(tmpdir, return_hints=True, conda_forge=True)
         assert not any(
-            lint.startswith(
+            _without_line_no(lint).startswith(
                 "The recipe is not parsable by any of the known recipe parsers"
             )
             for lint in lints
         ), lints
         assert not any(
-            hint.startswith("The recipe is not parsable by parser `ruamel.yaml")
+            _without_line_no(hint).startswith(
+                "The recipe is not parsable by parser `ruamel.yaml"
+            )
             for hint in hints
         ), hints
 
@@ -4430,19 +4503,21 @@ def test_lint_recipe_parses_v1_duplicate_keys():
                     """))
         lints, hints = linter.main(tmpdir, return_hints=True, conda_forge=True)
         assert any(
-            lint.startswith(
+            _without_line_no(lint).startswith(
                 "The recipe is not parsable by any of the known recipe parsers"
             )
             for lint in lints
         ), lints
         assert any(
-            hint.startswith(
+            _without_line_no(hint).startswith(
                 "The recipe is not parsable by parser `conda-recipe-manager"
             )
             for hint in hints
         ), hints
         assert any(
-            hint.startswith("The recipe is not parsable by parser `ruamel.yaml")
+            _without_line_no(hint).startswith(
+                "The recipe is not parsable by parser `ruamel.yaml"
+            )
             for hint in hints
         ), hints
 
@@ -5803,7 +5878,7 @@ def test_lint_recipe_v1_comment_selectors():
                 """))
         lints, _ = linter.main(tmpdir, return_hints=True, conda_forge=True)
         assert lints == [
-            "Selectors in comment form no longer work in v1 recipes. "
+            "L11-L22: Selectors in comment form no longer work in v1 recipes. "
             "Instead, if / then / else maps must be used. "
             "See lines [10, 15, 20, 21]."
         ]
@@ -6195,7 +6270,7 @@ extra:
 
     assert lints == (
         [
-            "package.version has a value that is interpreted as a floating-point "
+            "L5: package.version has a value that is interpreted as a floating-point "
             'number. Please quote it (like `"1.0"` or `"{{ var }}"`) to ensure that it is '
             "interpreted as string and preserved exactly."
         ]
@@ -6255,9 +6330,10 @@ extra:
 
         lints, hints = linter.main(recipe_dir, return_hints=True, conda_forge=True)
 
+    expect_line = {"context.version": 2, "package.version": 6}.get(expect_lint)
     assert lints == (
         [
-            f"{expect_lint} has a value that is interpreted as a floating-point "
+            f"L{expect_line}: {expect_lint} has a value that is interpreted as a floating-point "
             'number. Please quote it (like `"1.0"`) to ensure that it is '
             "interpreted as string and preserved exactly."
         ]
