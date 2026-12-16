@@ -8,7 +8,19 @@ text, its identifier and the necessary variables.
 from dataclasses import MISSING, asdict, fields
 from inspect import cleandoc
 from string import Template
-from typing import ClassVar, Literal, Self
+from typing import ClassVar, Literal, Self, NamedTuple
+
+
+class LineRange(NamedTuple):
+    """An inclusive, 1-based range of lines in a linted file."""
+
+    start: int
+    end: int
+
+    def __str__(self) -> str:
+        if self.start == self.end:
+            return f"L{self.start}"
+        return f"L{self.start}-L{self.end}"
 
 
 class LinterMessage:
@@ -48,6 +60,9 @@ class LinterMessage:
     added_in: ClassVar[str] = "<3.56"
     #: conda-smithy version where the message was deprecated
     deprecated_in: ClassVar[str] = ""
+
+    line_no: LineRange | None = None
+    source_path: str | None = None
 
     @classmethod
     def examples(cls) -> list[Self]:
@@ -125,8 +140,15 @@ class LinterMessage:
         """
         message = cleandoc(self.message)
         if variables := self._render_attributes():
-            return Template(message).safe_substitute(variables)
-        return message
+            msg = Template(message).safe_substitute(variables)
+        else:
+            msg = message
+
+        if self.line_no:
+            msg = f"{self.line_no} : {msg}"
+        if self.source_path:
+            msg = f"{self.source_path} : {msg}"
+        return msg
 
     def _render_attributes(self) -> dict[str, str]:
         """
