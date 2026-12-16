@@ -10,6 +10,7 @@ from typing import Any, Literal, Optional
 from urllib.parse import urlsplit
 
 from conda.models.version import VersionOrder
+from conda_smithy.linter.lint_file import LintFile
 from rattler_build_conda_compat.jinja.jinja import render_recipe_with_context
 from rattler_build_conda_compat.loader import parse_recipe_config_file
 from ruamel.yaml import CommentedSeq
@@ -1057,7 +1058,7 @@ def _lint_recipe_is_abi3_bool(
 
 
 def _lint_floats_quoted(
-    meta: dict,
+    meta: LintFile,
     recipe_version: int,
 ) -> Generator[LinterMessage]:
     def process_recursively(key: str, value: Any) -> Generator[LinterMessage]:
@@ -1069,7 +1070,7 @@ def _lint_floats_quoted(
                 yield from process_recursively(f"{key}[{i}]", subvalue)
         elif isinstance(value, float):
             yield msg.r.VersionParsedAsFloat(
-                key=key, value=value, recipe_version=recipe_version
+                key=key, value=value, recipe_version=recipe_version, line_no=meta.find_line(key, value)
             )
 
     for key, value in meta.items():

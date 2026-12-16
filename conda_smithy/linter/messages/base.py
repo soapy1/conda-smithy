@@ -61,7 +61,6 @@ class LinterMessage:
     #: conda-smithy version where the message was deprecated
     deprecated_in: ClassVar[str] = ""
 
-    line_no: LineRange | None = None
     source_path: str | None = None
 
     @classmethod

@@ -29,6 +29,7 @@ from conda_smithy.configure_feedstock import _read_forge_config
 from conda_smithy.deprecations import deprecated
 from conda_smithy.linter import conda_recipe_v1_linter
 from conda_smithy.linter import messages as msg
+from conda_smithy.linter.lint_file import LintFile
 from conda_smithy.linter.hints import (
     _hint_abi3_cross_python_run_exports,
     _hint_abi3_missing_abi3audit,
@@ -192,7 +193,7 @@ def lint_recipe(
     if recipe_version == 1:
         schema_version = meta.get("schema_version", 1)
         if schema_version != 1:
-            yield msg.r.UnsupportedSchemaVersion(schema_version=schema_version)
+            yield msg.r.UnsupportedSchemaVersion(schema_version=schema_version, line_no=meta.find_line("schema_version"))
             return
 
     structured_lints = []
@@ -229,7 +230,7 @@ def lint_recipe(
 
     for section in major_sections:
         if section not in expected_keys:
-            yield msg.r.UnexpectedSection(section=section)
+            yield msg.r.UnexpectedSection(section=section, line_no=meta.find_line(section))
             unexpected_sections.append(section)
 
     for section in unexpected_sections:
@@ -1084,9 +1085,7 @@ def find_recipe_directory(
     return (recipe_dir, build_tool)
 
 
-def main(recipe_dir, conda_forge=False, return_hints=False, feedstock_dir=None):
-    recipe_dir, build_tool = find_recipe_directory(recipe_dir, feedstock_dir)
-
+def get_meta_yaml(recipe_dir: str, build_tool: str) -> dict:
     if build_tool == RATTLER_BUILD_TOOL:
         recipe_file = os.path.join(recipe_dir, "recipe.yaml")
     else:
@@ -1104,8 +1103,18 @@ def main(recipe_dir, conda_forge=False, return_hints=False, feedstock_dir=None):
         # rendering the context section of the recipe
         yl = get_yaml(preserve_quotes=True)
         with open(recipe_file, encoding="utf-8") as fp:
-            meta = yl.load(fp.read())
+            content = fp.read()
+            meta = yl.load(content)
 
+    lf = LintFile(**meta)
+    lf.file_path = recipe_file
+    lf.raw = content
+    return lf
+
+
+def main(recipe_dir, conda_forge=False, return_hints=False, feedstock_dir=None):
+    recipe_dir, build_tool = find_recipe_directory(recipe_dir, feedstock_dir)
+    meta = get_meta_yaml(recipe_dir, build_tool)
     recipe_version = 1 if build_tool == RATTLER_BUILD_TOOL else 0
 
     # this call to lint the confa-forge.yml has to come before the
@@ -1115,6 +1124,7 @@ def main(recipe_dir, conda_forge=False, return_hints=False, feedstock_dir=None):
     # see https://github.com/prefix-dev/rattler-build-conda-compat/issues/88
     validation_errors, validation_hints = lintify_forge_yaml(recipe_dir=recipe_dir)
 
+    # import pdb; pdb.set_trace()  # noqa: E702
     lints, hints = split_lints_hints(
         lint_recipe(meta, recipe_dir, conda_forge, recipe_version=recipe_version)
     )

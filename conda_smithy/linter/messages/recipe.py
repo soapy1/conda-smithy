@@ -7,7 +7,7 @@ from typing import Any, ClassVar, Literal, Self, TypeAlias
 
 from rattler_build_conda_compat.jinja.jinja import render_recipe_with_context
 
-from conda_smithy.linter.messages.base import LinterMessage
+from conda_smithy.linter.messages.base import LineRange, LinterMessage
 
 CATEGORIES = {
     "R": "All recipe versions",
@@ -24,6 +24,7 @@ class _AnyRecipeMessage:
     """
 
     path: str = "recipe/(meta|recipe).yaml"
+    line_no: LineRange | None = None
 
 
 @dataclass(kw_only=True)
