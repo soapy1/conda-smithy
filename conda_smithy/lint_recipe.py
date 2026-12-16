@@ -161,6 +161,12 @@ def lintify_forge_yaml(recipe_dir: Optional[str] = None) -> (list, list):
     return validate_json_schema(feedstock_config_keys)
 
 
+def recipe_file_name(recipe_dir: str, recipe_version: int = 0) -> str:
+    recipe_fname_v0 = os.path.join(recipe_dir, "meta.yaml")
+    recipe_fname_v1 = os.path.join(recipe_dir, "recipe.yaml")
+    return recipe_fname_v0 if recipe_version == 0 else recipe_fname_v1
+
+
 def lint_recipe(
     meta: Any,
     recipe_dir: Optional[str] = None,
@@ -176,12 +182,12 @@ def lint_recipe(
     recipe_dir = recipe_dir or ""
     recipe_fname_v0 = os.path.join(recipe_dir, "meta.yaml")
     recipe_fname_v1 = os.path.join(recipe_dir, "recipe.yaml")
-    recipe_fname = recipe_fname_v0 if recipe_version == 0 else recipe_fname_v1
-
     # irrespective of the expected recipe_version, lint if both recipe types are present
     if os.path.exists(recipe_fname_v0) and os.path.exists(recipe_fname_v1):
         yield msg.r.DuplicateRecipes()
         return
+
+    recipe_fname = recipe_file_name(recipe_dir, recipe_version=recipe_version)
 
     if recipe_version == 1:
         schema_version = meta.get("schema_version", 1)
@@ -1112,6 +1118,12 @@ def main(recipe_dir, conda_forge=False, return_hints=False, feedstock_dir=None):
     lints, hints = split_lints_hints(
         lint_recipe(meta, recipe_dir, conda_forge, recipe_version=recipe_version)
     )
+
+    recipe_fname = recipe_file_name(recipe_dir, recipe_version)
+    for lint in lints:
+        lint.source_path = recipe_fname
+    for hint in hints:
+        hint.source_path = recipe_fname
 
     results = [x.as_string() for x in lints]
     results.extend([_format_validation_msg(err) for err in validation_errors])
