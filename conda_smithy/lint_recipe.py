@@ -197,7 +197,7 @@ def lint_recipe(
             return
 
     structured_lints = []
-    sources_section = meta.get_section("source")
+    sources_section = meta.get_section("source", [])
     _get_section(meta, "source", structured_lints, recipe_version)
     
     build_section = meta.get_section("build")
@@ -212,10 +212,10 @@ def lint_recipe(
     
     if recipe_version == 1:
         _get_section(meta, "tests", structured_lints, recipe_version)
-        test_section = meta.get_section("tests")
+        test_section = meta.get_section("tests", {})
     else:
         _get_section(meta, "test", structured_lints, recipe_version)
-        test_section = meta.get_section("test")
+        test_section = meta.get_section("test", {})
 
     _get_section(meta, "about", structured_lints, recipe_version)
     about_section = meta.get_section("about")

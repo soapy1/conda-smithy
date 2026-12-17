@@ -84,17 +84,17 @@ def _lint_feedstock_name_not_end_with_feedstock(
 ) -> Generator[LinterMessage]:
     feedstock_name = extra_section.get("feedstock-name", "")
     if feedstock_name and feedstock_name.endswith("-feedstock"):
-        yield msg.r.ExtraFeedstockNameSuffix()
+        yield msg.r.ExtraFeedstockNameSuffix(line_no=extra_section.find_line("feedstock-name"))
 
 
 def _lint_recipe_maintainers(extra_section) -> Generator[LinterMessage]:
     if not extra_section.get("recipe-maintainers", []):
-        yield msg.r.NoMaintainers()
+        yield msg.r.NoMaintainers(line_no=extra_section.line_range)
     if not (
         isinstance(extra_section.get("recipe-maintainers", []), Sequence)
         and not isinstance(extra_section.get("recipe-maintainers", []), str)
     ):
-        yield msg.r.MaintainersMustBeList()
+        yield msg.r.MaintainersMustBeList(line_no=extra_section.find_line("recipe-maintainers"))
 
 
 def _lint_recipe_have_tests(
@@ -127,7 +127,10 @@ def _lint_recipe_have_tests(
                         has_outputs_test = True
                     else:
                         no_test_hints.append(
-                            msg.r.RecommendedTests(output=out.get("name", "???"))
+                            msg.r.RecommendedTests(
+                                output=out.get("name", "???"),
+                                line_no=out.line_range
+                            )
                         )
 
             if has_outputs_test:
@@ -140,10 +143,11 @@ def _lint_recipe_have_tests(
 def _lint_license_cannot_be_unknown(about_section) -> Generator[LinterMessage]:
     license = about_section.get("license", "").lower()
     if "unknown" == license.strip():
-        yield msg.r.UnknownLicense()
+        yield msg.r.UnknownLicense(line_no=about_section.find_line("license"))
 
 
 def _lint_selectors_should_be_in_tidy_form(recipe_fname) -> Generator[LinterMessage]:
+    # TODO: Come back to how this lint is implemented with opening the file and finding lines
     bad_selectors, bad_lines = [], []
     python_selectors_lint, py_selector_lines_lint = [], []
     python_selectors_hint, py_selector_lines_hint = [], []
@@ -176,6 +180,7 @@ def _lint_selectors_should_be_in_tidy_form(recipe_fname) -> Generator[LinterMess
 
 
 def _lint_no_comment_selectors(recipe_fname) -> Generator[LinterMessage]:
+    # TODO: come back to how this lint is implemented with opening the file and finding lines
     bad_lines = []
     if os.path.exists(recipe_fname):
         with open(recipe_fname, encoding="utf-8") as fh:
@@ -187,7 +192,7 @@ def _lint_no_comment_selectors(recipe_fname) -> Generator[LinterMessage]:
 
 def _lint_build_section_should_have_a_number(build_section) -> Generator[LinterMessage]:
     if build_section.get("number", None) is None:
-        yield msg.r.BuildNumberMissing()
+        yield msg.r.BuildNumberMissing(line_no=build_section.line_range)
 
 
 def _lint_build_section_should_be_before_run(
@@ -197,7 +202,11 @@ def _lint_build_section_should_be_before_run(
     requirements_order_sorted = sorted(seen_requirements, key=REQUIREMENTS_ORDER.index)
     if seen_requirements != requirements_order_sorted:
         yield (
-            msg.r.RequirementsOrder(expected=REQUIREMENTS_ORDER, seen=seen_requirements)
+            msg.r.RequirementsOrder(
+                expected=REQUIREMENTS_ORDER,
+                seen=seen_requirements,
+                line_no=requirements_section.line_range
+            )
         )
 
 
@@ -208,7 +217,7 @@ def _lint_sources_should_have_hash(
         if "url" in source_section and not (
             {"sha1", "sha256", "md5"} & set(source_section.keys())
         ):
-            yield msg.r.SourceHash()
+            yield msg.r.SourceHash(line_no=source_section.line_range)
 
 
 def _lint_license_should_not_have_license(about_section) -> Generator[LinterMessage]:
@@ -219,10 +228,11 @@ def _lint_license_should_not_have_license(about_section) -> Generator[LinterMess
         and "licenseref" not in license.lower()
         and "-license" not in license.lower()
     ):
-        yield msg.r.LicenseFieldMentionsLicense()
+        yield msg.r.LicenseFieldMentionsLicense(line_no=about_section.find_line("license"))
 
 
 def _lint_should_be_empty_line(meta_fname) -> Generator[LinterMessage]:
+    # TODO: come back to how the file is being opened and read
     if os.path.exists(meta_fname):
         with open(meta_fname, encoding="utf-8") as f:
             lines = f.read().split("\n")
@@ -244,12 +254,11 @@ def _lint_license_family_should_be_valid(
     license_file = about_section.get("license_file", None)
     if not license_file:
         if recipe_version == 1:
-            yield msg.r.LicenseFamily()
+            yield msg.r.LicenseFamily(line_no=about_section.line_range)
         else:
             license_family = about_section.get("license_family", license).lower()
             if any(f for f in needed_families if f in license_family):
-                yield msg.r.LicenseFamily()
-
+                yield msg.r.LicenseFamily(line_no=about_section.line_range)
 
 @deprecated(
     "2026.11",
@@ -270,7 +279,7 @@ def lint_recipe_name(
 def _lint_usage_of_legacy_patterns(requirements_section) -> Generator[LinterMessage]:
     build_reqs = requirements_section.get("build", None)
     if build_reqs and ("numpy x.x" in build_reqs):
-        yield msg.r.PinnedNumpy()
+        yield msg.r.PinnedNumpy(line_no=requirements_section.find_line("build", "numpy x.x"))
 
 
 def _lint_subheaders(major_sections, meta) -> Generator[LinterMessage]:
@@ -279,18 +288,25 @@ def _lint_subheaders(major_sections, meta) -> Generator[LinterMessage]:
         expected_subsections = FIELDS.get(section, [])
         if not expected_subsections:
             continue
-        for subsection in _get_section(meta, section, section_lints):
+        _get_section(meta, section, section_lints)
+        for subsection in meta.get_section(section):
             if (
                 section != "source"
                 and section != "outputs"
                 and subsection not in expected_subsections
             ):
-                yield msg.r.UnexpectedSubsection(section=section, subsection=subsection)
+                yield msg.r.UnexpectedSubsection(
+                    section=section, 
+                    subsection=subsection,
+                    line_no=subsection.line_range
+                )
             elif section == "source" or section == "outputs":
                 for source_subsection in subsection:
                     if source_subsection not in expected_subsections:
                         yield msg.r.UnexpectedSubsection(
-                            section=section, subsection=source_subsection
+                            section=section, 
+                            subsection=source_subsection,
+                            line_no=source_subsection.line_range
                         )
     yield from section_lints
 
@@ -298,7 +314,7 @@ def _lint_subheaders(major_sections, meta) -> Generator[LinterMessage]:
 def _lint_noarch(
     noarch_value: Optional[str],
     recipe_version: msg.r.RECIPE_VERSIONS,
-    meta: dict[str, Any],
+    meta: LintFileSection,
 ) -> Generator[LinterMessage]:
     if noarch_value is not None:
         if not msg.r.NoarchValue.is_valid(
@@ -310,6 +326,7 @@ def _lint_noarch(
                 msg.r.NoarchValue(
                     given=noarch_value,
                     recipe_version=recipe_version,
+                    line_no=meta.find_line("build.noarch")
                 )
             )
 
@@ -317,7 +334,7 @@ def _lint_noarch(
 def _lint_recipe_v1_noarch_and_runtime_dependencies(
     noarch_value: Optional[Literal["python", "generic"]],
     raw_requirements_section: dict[str, Any],
-    build_section: dict[str, Any],
+    build_section: LintFileSection,
     noarch_platforms: bool,
     meta: Optional[dict[str, Any]] = None,
     conda_build_config_keys: Optional[set[str]] = None,
@@ -345,6 +362,7 @@ def _lint_noarch_and_runtime_dependencies(
     if noarch_value is None or not os.path.exists(meta_fname):
         return
     noarch_platforms = len(forge_yaml.get("noarch_platforms", [])) > 1
+    # TODO: refactor this to use the LintFileSection api
     with open(meta_fname, encoding="utf-8") as fh:
         runreqs_spacing = None
         for line_number, line in enumerate(fh, 1):
@@ -359,6 +377,7 @@ def _lint_noarch_and_runtime_dependencies(
                         line_number=line_number,
                         line=line,
                         skips=True,
+                        line_no=line_number,
                     )
                 )
                 break
@@ -371,11 +390,13 @@ def _lint_noarch_and_runtime_dependencies(
                     allow_platforms=noarch_platforms,
                     allow_keys=conda_build_config_keys or set(),
                 ):
+                    # TODO: refactor this to use the LintFileSection api
                     yield (
                         msg.r.NoarchSelectorsV0(
                             noarch=noarch_value,
                             line_number=line_number,
                             line=line,
+                            line_no=line_number,
                         )
                     )
                     break
@@ -383,6 +404,7 @@ def _lint_noarch_and_runtime_dependencies(
 
 def _lint_package_version(package_section) -> Generator[LinterMessage]:
     version = package_section.get("version")
+    # TODO: come back to refactor this
     yield from _lint_package_version_str(str(version) if version is not None else None)
 
 

@@ -34,6 +34,7 @@ class _MetaYamlMessage:
     """
 
     path: str = "recipe/meta.yaml"
+    line_no: LineRange | None = None
 
 
 @dataclass(kw_only=True)
@@ -43,6 +44,7 @@ class _RecipeYamlMessage:
     """
 
     path: str = "recipe/recipe.yaml"
+    line_no: LineRange | None = None
 
 
 # region All recipes

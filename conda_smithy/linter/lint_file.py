@@ -100,8 +100,11 @@ class LintFileSection(UserDict):
           lists such as ``outputs``), first match in document order.
 
         ``value`` may be a scalar or a whole section; if it is omitted, any
-        value matches. Returns ``None`` if there is no match or ``raw`` is
-        not set.
+        value matches. If the value under ``key`` is a list that does not
+        equal ``value`` but contains it, the lines of that list item are
+        returned instead, e.g. ``requirements.find_line("build", "numpy x.x")``
+        gives the line of ``- numpy x.x``. Returns ``None`` if there is no
+        match or ``raw`` is not set.
 
         >>> lf.find_line("build", lf["build"])  # build:\n  number: 0
         LineRange(start=9, end=10)
@@ -126,7 +129,7 @@ class LintFileSection(UserDict):
         try:
             child = node[last]
             if value is not _MISSING and child != value:
-                return None
+                return self._find_item(child, value)
             if isinstance(last, int):
                 if isinstance(node, Mapping):
                     return None
@@ -146,7 +149,11 @@ class LintFileSection(UserDict):
     def _find_lines(self, node: Any, key: Any, value: Any) -> Iterator[LineRange]:
         if isinstance(node, Mapping):
             for k, v in node.items():
-                if k == key and (value is _MISSING or v == value):
+                if k == key and value is not _MISSING and v != value:
+                    item_lines = self._find_item(v, value)
+                    if item_lines is not None:
+                        yield item_lines
+                elif k == key:
                     try:
                         # [key_line, key_col, value_line, value_col], 0-based
                         key_line, key_col, value_line, _ = node.lc.data[k]
@@ -162,6 +169,23 @@ class LintFileSection(UserDict):
         elif isinstance(node, Sequence) and not isinstance(node, str):
             for item in node:
                 yield from self._find_lines(item, key, value)
+
+    def _find_item(self, node: Any, value: Any) -> Optional[LineRange]:
+        """The lines of the first item of list ``node`` equal to ``value``, if any."""
+        if not isinstance(node, Sequence) or isinstance(node, str):
+            return None
+        for i, item in enumerate(node):
+            if item == value:
+                try:
+                    # [line, col], 0-based
+                    line, col = node.lc.data[i]
+                except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+                    return None
+                end = self._last_line(item, line, col)
+                return LineRange(
+                    line + self._start_index, max(line, end) + self._start_index
+                )
+        return None
 
     def _last_line(self, node: Any, line: int, col: int) -> int:
         """The 0-based last line of ``node``, which starts on ``line``.
@@ -222,9 +246,10 @@ class LintFileSection(UserDict):
         (``"outputs[0].requirements"``), as for ``find_line``.
 
         - If the value there is a mapping, returns one ``LintFileSection``.
-        - If it is a list of mappings (e.g. ``outputs``, or a v0 ``source``
-          with several entries), returns a list with one ``LintFileSection``
-          per item.
+        - If it is a list (e.g. ``outputs``, or a v0 ``source`` with several
+          entries), returns a list with one item per entry: a
+          ``LintFileSection`` for each mapping, and other entries (e.g.
+          requirement strings) unchanged.
 
         A section's data is its mapping, and its ``start_index`` is its first
         line in the file (the line of ``name``, or of the ``-`` that starts a
@@ -232,9 +257,8 @@ class LintFileSection(UserDict):
         in the whole file. Its ``raw`` is the section's own lines, and
         ``file_path`` is inherited.
 
-        Returns ``default_value`` if ``name`` is missing or malformed. Raises
-        ``TypeError`` if the value is neither a mapping nor a list of
-        mappings.
+        Returns ``default_value`` if ``name`` is missing or malformed, or if
+        its value is neither a mapping nor a list (e.g. a string).
 
         >>> about = lf.get_section("about")
         >>> about.line_range, about.find_line("license")
@@ -259,19 +283,17 @@ class LintFileSection(UserDict):
         if isinstance(value, Mapping):
             return self._make_section(path, value)
         if isinstance(value, Sequence) and not isinstance(value, str):
-            for i, item in enumerate(value):
-                if not isinstance(item, Mapping):
-                    raise TypeError(
-                        f"{name!r}[{i}] is a {type(item).__name__}, "
-                        "not a section (mapping)"
-                    )
+            # mappings become sections; other items (e.g. requirement
+            # strings) can't be one, so they are kept as they are
             return [
-                self._make_section([*path, i], item) for i, item in enumerate(value)
+                (
+                    self._make_section([*path, i], item)
+                    if isinstance(item, Mapping)
+                    else item
+                )
+                for i, item in enumerate(value)
             ]
-        raise TypeError(
-            f"{name!r} is a {type(value).__name__}, not a section "
-            "(mapping or list of mappings)"
-        )
+        return default_value
 
     def _make_section(self, path: list[str | int], value: Mapping) -> "LintFileSection":
         """A ``LintFileSection`` for ``value``, found at ``path`` in this section."""
