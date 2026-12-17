@@ -23,11 +23,13 @@ def _split_path(path: str) -> Optional[list[str | int]]:
     return [int(index) if index else key for index, key in _PATH_PART.findall(path)]
 
 
-class LintFile(UserDict):
-    def __init__(self, *args, **kwargs):
+class LintFileSection(UserDict):
+    def __init__(self, start_index: int = 1, *args, **kwargs):
         self._file_path = None
         self._raw = None
         self._raw_tree = _MISSING
+        self._start_index = start_index
+        self._is_section = False
         super().__init__(*args, **kwargs)
 
     @property
@@ -61,7 +63,25 @@ class LintFile(UserDict):
                     self._raw_tree = get_yaml().load(self._raw)
                 except Exception:
                     pass
+                else:
+                    if self._is_section:
+                        self._raw_tree = self._unwrap(self._raw_tree)
         return self._raw_tree
+
+    @staticmethod
+    def _unwrap(tree: Any) -> Any:
+        """The value under the single key (or list item) a section's raw starts with.
+
+        A section's raw text begins with its own key line (``about:``) or
+        list item (``- name: a``), so it parses to ``{"about": {...}}`` or
+        ``[{...}]``. Unwrap that so the tree matches the section's data,
+        keeping the positions, which are relative to the section's raw.
+        """
+        if isinstance(tree, Mapping) and len(tree) == 1:
+            return next(iter(tree.values()))
+        if isinstance(tree, Sequence) and not isinstance(tree, str) and len(tree) == 1:
+            return tree[0]
+        return tree
 
     def find_line(self, key: Any, value: Any = _MISSING) -> Optional[LineRange]:
         """Return the lines in ``raw`` where ``key`` is set to ``value``.
@@ -121,7 +141,7 @@ class LintFile(UserDict):
                 end = self._last_line(child, value_line, col)
         except (AttributeError, KeyError, IndexError, TypeError, ValueError):
             return None
-        return LineRange(start + 1, max(start, end) + 1)
+        return LineRange(start + self._start_index, max(start, end) + self._start_index)
 
     def _find_lines(self, node: Any, key: Any, value: Any) -> Iterator[LineRange]:
         if isinstance(node, Mapping):
@@ -134,7 +154,10 @@ class LintFile(UserDict):
                         pass
                     else:
                         end = self._last_line(v, value_line, key_col)
-                        yield LineRange(key_line + 1, max(key_line, end) + 1)
+                        yield LineRange(
+                            key_line + self._start_index,
+                            max(key_line, end) + self._start_index,
+                        )
                 yield from self._find_lines(v, key, value)
         elif isinstance(node, Sequence) and not isinstance(node, str):
             for item in node:
@@ -175,3 +198,92 @@ class LintFile(UserDict):
                 break
             end = i
         return end
+
+    @property
+    def line_range(self) -> Optional[LineRange]:
+        """Return the line range of this section in the parent file.
+
+        The range starts at ``start_index`` (the section's first line in the
+        parent file, 1-based) and spans as many lines as ``raw`` has,
+        ignoring trailing blank lines. ``None`` if ``raw`` is not set, since
+        the section's length is then unknown.
+        """
+        if not self._raw:
+            return None
+        n_lines = max(len(self._raw.rstrip().splitlines()), 1)
+        return LineRange(self._start_index, self._start_index + n_lines - 1)
+
+    def get_section(
+        self, name: str, default_value: Any = None
+    ) -> "LintFileSection | list[LintFileSection] | Any":
+        """Return the section under ``name`` as its own ``LintFileSection``.
+
+        ``name`` is a key of this section, or a dotted path to a nested one
+        (``"outputs[0].requirements"``), as for ``find_line``.
+
+        - If the value there is a mapping, returns one ``LintFileSection``.
+        - If it is a list of mappings (e.g. ``outputs``, or a v0 ``source``
+          with several entries), returns a list with one ``LintFileSection``
+          per item.
+
+        A section's data is its mapping, and its ``start_index`` is its first
+        line in the file (the line of ``name``, or of the ``-`` that starts a
+        list item), so its ``line_range`` and ``find_line`` give line numbers
+        in the whole file. Its ``raw`` is the section's own lines, and
+        ``file_path`` is inherited.
+
+        Returns ``default_value`` if ``name`` is missing or malformed. Raises
+        ``TypeError`` if the value is neither a mapping nor a list of
+        mappings.
+
+        >>> about = lf.get_section("about")
+        >>> about.line_range, about.find_line("license")
+        (LineRange(start=20, end=24), LineRange(start=23, end=23))
+        >>> [out.line_range for out in lf.get_section("outputs")]
+        [LineRange(start=13, end=19), LineRange(start=20, end=24)]
+        """
+        if isinstance(name, str) and ("." in name or "[" in name):
+            path = _split_path(name)
+            if path is None:
+                return default_value
+        else:
+            path = [name]
+
+        value = self.data
+        for part in path:
+            try:
+                value = value[part]
+            except (KeyError, IndexError, TypeError):
+                return default_value
+
+        if isinstance(value, Mapping):
+            return self._make_section(path, value)
+        if isinstance(value, Sequence) and not isinstance(value, str):
+            for i, item in enumerate(value):
+                if not isinstance(item, Mapping):
+                    raise TypeError(
+                        f"{name!r}[{i}] is a {type(item).__name__}, "
+                        "not a section (mapping)"
+                    )
+            return [
+                self._make_section([*path, i], item) for i, item in enumerate(value)
+            ]
+        raise TypeError(
+            f"{name!r} is a {type(value).__name__}, not a section "
+            "(mapping or list of mappings)"
+        )
+
+    def _make_section(self, path: list[str | int], value: Mapping) -> "LintFileSection":
+        """A ``LintFileSection`` for ``value``, found at ``path`` in this section."""
+        section = LintFileSection(start_index=self._start_index, **value)
+        section._is_section = True
+        section.file_path = self._file_path
+        lines = self._find_path(self._parsed_raw(), path, _MISSING)
+        if lines is not None:
+            section._start_index = lines.start
+            raw_lines = (self._raw or "").splitlines()
+            first = lines.start - self._start_index
+            section.raw = (
+                "\n".join(raw_lines[first : first + lines.end - lines.start + 1]) + "\n"
+            )
+        return section

@@ -29,7 +29,7 @@ from conda_smithy.configure_feedstock import _read_forge_config
 from conda_smithy.deprecations import deprecated
 from conda_smithy.linter import conda_recipe_v1_linter
 from conda_smithy.linter import messages as msg
-from conda_smithy.linter.lint_file import LintFile
+from conda_smithy.linter.lint_file import LintFileSection
 from conda_smithy.linter.hints import (
     _hint_abi3_cross_python_run_exports,
     _hint_abi3_missing_abi3audit,
@@ -197,21 +197,38 @@ def lint_recipe(
             return
 
     structured_lints = []
-    sources_section = _get_section(meta, "source", structured_lints, recipe_version)
-    build_section = _get_section(meta, "build", structured_lints, recipe_version)
-    requirements_section = _get_section(
+    sources_section = meta.get_section("source")
+    _get_section(meta, "source", structured_lints, recipe_version)
+    
+    build_section = meta.get_section("build")
+    _get_section(meta, "build", structured_lints, recipe_version)
+    
+    requirements_section = meta.get_section("requirements")
+    _get_section(
         meta, "requirements", structured_lints, recipe_version
     )
-    build_requirements = requirements_section.get("build", [])
-    run_reqs = requirements_section.get("run", [])
+    build_requirements = requirements_section.get_section("build", [])
+    run_reqs = requirements_section.get_section("run", [])
+    
     if recipe_version == 1:
-        test_section = _get_section(meta, "tests", structured_lints, recipe_version)
+        _get_section(meta, "tests", structured_lints, recipe_version)
+        test_section = meta.get_section("tests")
     else:
-        test_section = _get_section(meta, "test", structured_lints, recipe_version)
-    about_section = _get_section(meta, "about", structured_lints, recipe_version)
-    extra_section = _get_section(meta, "extra", structured_lints, recipe_version)
-    package_section = _get_section(meta, "package", structured_lints, recipe_version)
-    outputs_section = _get_section(meta, "outputs", structured_lints, recipe_version)
+        _get_section(meta, "test", structured_lints, recipe_version)
+        test_section = meta.get_section("test")
+
+    _get_section(meta, "about", structured_lints, recipe_version)
+    about_section = meta.get_section("about")
+
+    extra_section = meta.get_section("extra")
+    _get_section(meta, "extra", structured_lints, recipe_version)
+
+    package_section = meta.get_section("package")
+    _get_section(meta, "package", structured_lints, recipe_version)
+    
+    outputs_section = meta.get_section("outputs", [])
+    _get_section(meta, "outputs", structured_lints, recipe_version)
+    
     yield from structured_lints
 
     recipe_dirname = os.path.basename(recipe_dir) if recipe_dir else "recipe"
@@ -1106,7 +1123,7 @@ def get_meta_yaml(recipe_dir: str, build_tool: str) -> dict:
             content = fp.read()
             meta = yl.load(content)
 
-    lf = LintFile(**meta)
+    lf = LintFileSection(**meta)
     lf.file_path = recipe_file
     lf.raw = content
     return lf
@@ -1124,7 +1141,6 @@ def main(recipe_dir, conda_forge=False, return_hints=False, feedstock_dir=None):
     # see https://github.com/prefix-dev/rattler-build-conda-compat/issues/88
     validation_errors, validation_hints = lintify_forge_yaml(recipe_dir=recipe_dir)
 
-    # import pdb; pdb.set_trace()  # noqa: E702
     lints, hints = split_lints_hints(
         lint_recipe(meta, recipe_dir, conda_forge, recipe_version=recipe_version)
     )

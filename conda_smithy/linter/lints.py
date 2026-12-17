@@ -10,7 +10,7 @@ from typing import Any, Literal, Optional
 from urllib.parse import urlsplit
 
 from conda.models.version import VersionOrder
-from conda_smithy.linter.lint_file import LintFile
+from conda_smithy.linter.lint_file import LintFileSection
 from rattler_build_conda_compat.jinja.jinja import render_recipe_with_context
 from rattler_build_conda_compat.loader import parse_recipe_config_file
 from ruamel.yaml import CommentedSeq
@@ -76,7 +76,7 @@ def _lint_about_contents(
     for about_item in expected_section:
         # if the section doesn't exist, or is just empty, lint it.
         if not about_section.get(about_item, ""):
-            yield msg.r.MissingAboutItem(item=about_item)
+            yield msg.r.MissingAboutItem(item=about_item, line_no=about_section.line_range)
 
 
 def _lint_feedstock_name_not_end_with_feedstock(
@@ -1058,7 +1058,7 @@ def _lint_recipe_is_abi3_bool(
 
 
 def _lint_floats_quoted(
-    meta: LintFile,
+    meta: LintFileSection,
     recipe_version: int,
 ) -> Generator[LinterMessage]:
     def process_recursively(key: str, value: Any) -> Generator[LinterMessage]:
