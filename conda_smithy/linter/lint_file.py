@@ -1,12 +1,14 @@
 import re
 from collections import UserDict, UserList
 from collections.abc import Iterator, Mapping, Sequence
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from ruamel.yaml.scalarstring import FoldedScalarString, LiteralScalarString
 
 from conda_smithy.linter.messages.base import LineRange
 from conda_smithy.utils import get_yaml
+from rattler_build_conda_compat import loader as rattler_loader
+from rattler_build_conda_compat.recipe_sources import get_all_sources
 
 _MISSING = object()
 
@@ -21,6 +23,18 @@ def _split_path(path: str) -> Optional[list[str | int]]:
     if not _PATH.fullmatch(path):
         return None
     return [int(index) if index else key for index, key in _PATH_PART.findall(path)]
+
+
+def get_recipe_v1_section(meta, name) -> Union[dict, list[dict]]:
+    if name == "requirements":
+        return rattler_loader.load_all_requirements(meta)
+    elif name == "tests":
+        return rattler_loader.load_all_tests(meta)
+    elif name == "source":
+        sources = get_all_sources(meta)
+        return list(sources)
+
+    return meta.get(name, {})
 
 
 class LintFileSection(UserDict):
@@ -238,7 +252,7 @@ class LintFileSection(UserDict):
         return LineRange(self._start_index, self._start_index + n_lines - 1)
 
     def get_section(
-        self, name: str, default_value: Any = None
+        self, name: str, default_value: Any = None, recipe_version: int | None = None
     ) -> "LintFileSection | list[LintFileSection] | Any":
         """Return the section under ``name`` as its own ``LintFileSection``.
 
@@ -266,19 +280,24 @@ class LintFileSection(UserDict):
         >>> [out.line_range for out in lf.get_section("outputs")]
         [LineRange(start=13, end=19), LineRange(start=20, end=24)]
         """
-        if isinstance(name, str) and ("." in name or "[" in name):
-            path = _split_path(name)
-            if path is None:
-                return default_value
-        else:
+        # TODO: kinda a hack to have this list of keys
+        if recipe_version == 1 and name in ("requirements", "tests", "source"):
+            value =  get_recipe_v1_section(self, name)
             path = [name]
+        else:
+            if isinstance(name, str) and ("." in name or "[" in name):
+                path = _split_path(name)
+                if path is None:
+                    return default_value
+            else:
+                path = [name]
 
-        value = self.data
-        for part in path:
-            try:
-                value = value[part]
-            except (KeyError, IndexError, TypeError):
-                return default_value
+            value = self.data
+            for part in path:
+                try:
+                    value = value[part]
+                except (KeyError, IndexError, TypeError):
+                    return default_value
 
         if isinstance(value, Mapping):
             return self._make_section(path, value)
