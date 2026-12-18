@@ -61,6 +61,9 @@ class LinterMessage:
     #: conda-smithy version where the message was deprecated
     deprecated_in: ClassVar[str] = ""
 
+    #: Lines of the linted file the message applies to, if known.
+    #: Subclasses that take it as an argument declare it as a field.
+    line_no: LineRange | None = None
     source_path: str | None = None
 
     @classmethod
@@ -137,17 +140,19 @@ class LinterMessage:
         when it is immediately followed by a valid identifier that is also a
         key in ``_render_attributes()`` and must not be substituted.
         """
-        message = cleandoc(self.message)
-        if variables := self._render_attributes():
-            msg = Template(message).safe_substitute(variables)
-        else:
-            msg = message
-
+        msg = self._render_message()
         if self.line_no:
             msg = f"{self.line_no} : {msg}"
         if self.source_path:
             msg = f"{self.source_path} : {msg}"
         return msg
+
+    def _render_message(self) -> str:
+        """The rendered message text, without the source path and line prefixes."""
+        message = cleandoc(self.message)
+        if variables := self._render_attributes():
+            return Template(message).safe_substitute(variables)
+        return message
 
     def _render_attributes(self) -> dict[str, str]:
         """
@@ -176,7 +181,10 @@ class LinterMessage:
         - `"isinstance"` will only result in an appended item if there are no other
           instances of this class in the list (potentially with other arguments).
         - `"str"` will only result in an appended item if there are no other items
-          in the list that match in string representation.
+          in the list that match in string representation. Messages are compared
+          by their text only, so the same message found on different lines is
+          appended once; if the one already there has no `line_no`, it takes
+          this one's.
 
         If `as_string` is True, the appended `LinterMessage` is converted to
         a string (the default).
@@ -184,11 +192,19 @@ class LinterMessage:
         if test == "isinstance":
             test = lambda a, b: isinstance(a, b.__class__)
         elif test == "str":
-            test = lambda a, b: str(a) == str(b)
+
+            def test(a, b):
+                if isinstance(a, LinterMessage):
+                    return a._render_message() == b._render_message()
+                return str(a) == str(b)
+
         else:
             raise ValueError("`test` must be either 'isinstance' or 'str'")
 
-        if any(test(item, self) for item in iterable):
-            return
+        for item in iterable:
+            if test(item, self):
+                if isinstance(item, LinterMessage) and item.line_no is None:
+                    item.line_no = self.line_no
+                return
         # FIXME: Remove this once we remove as_string
         iterable.append(self.as_string() if as_string else self)

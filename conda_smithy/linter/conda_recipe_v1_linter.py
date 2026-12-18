@@ -71,7 +71,7 @@ def _lint_recipe_tests(
                     no_test_hints.append(
                         msg.r.RecommendedTests(
                             output=output.get("package", {}).get("name", "???"),
-                            line_no=outputs_section.line_range
+                            line_no=getattr(output, "line_range", None),
                         )
                     )
             if has_outputs_test:
@@ -110,7 +110,9 @@ def _hint_noarch_usage(
                 break
 
         if no_arch_possible:
-            yield msg.r.SuggestNoarch()
+            yield msg.r.SuggestNoarch(
+                line_no=requirement_section.find_line("build", "pip")
+            )
 
 
 def get_recipe_name(recipe_content: RecipeWithContext) -> str:
@@ -150,7 +152,13 @@ def _lint_package_version(
     recipe_content: RecipeWithContext,
 ) -> Generator[LinterMessage]:
     version = get_recipe_version(recipe_content)
-    yield from _lint_package_version_str(version)
+    yield from _lint_package_version_str(
+        version,
+        line_no=recipe_content.find_line("package.version")
+        or recipe_content.find_line("recipe.version")
+        or recipe_content.find_line("package")
+        or recipe_content.find_line("recipe"),
+    )
 
 
 def _lint_usage_of_selectors_for_noarch(
@@ -175,7 +183,7 @@ def _lint_usage_of_selectors_for_noarch(
         has_bad_selector = False
 
         if any(isinstance(req, dict) for req in section_requirements):
-            for req in section_requirements:
+            for i, req in enumerate(section_requirements):
                 if not isinstance(req, dict):
                     continue
                 if section in ("host", "run") and "if" in req:
@@ -193,11 +201,16 @@ def _lint_usage_of_selectors_for_noarch(
                     break
 
             if has_bad_selector:
-                yield msg.r.NoarchSelectorsV1(noarch=noarch_value)
+                yield msg.r.NoarchSelectorsV1(
+                    noarch=noarch_value,
+                    line_no=requirements_section.find_line(f"{section}[{i}]"),
+                )
                 break
 
     if "skip" in build_section:
-        yield msg.r.NoarchSelectorsV1(noarch=noarch_value, skips=True)
+        yield msg.r.NoarchSelectorsV1(
+            noarch=noarch_value, skips=True, line_no=build_section.find_line("skip")
+        )
 
 
 lint_recipe_tests = _wrap_lint(_lint_recipe_tests, hints=True)

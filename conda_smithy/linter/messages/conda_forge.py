@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from conda_smithy.linter.messages.base import LinterMessage
+from conda_smithy.linter.messages.base import LineRange, LinterMessage
 
 if TYPE_CHECKING:
     from typing import Self
@@ -29,6 +29,7 @@ class MaintainerMissing(LinterMessage):
     message = 'Recipe maintainer ${team_or}"${maintainer}" does not exist'
     maintainer: str
     path: str = "recipe/(meta|recipe).yaml"
+    line_no: LineRange | None = None
 
     def _render_attributes(self):
         return {
@@ -58,6 +59,7 @@ class PackageToAvoid(LinterMessage):
     message = "${package_hint}"
     package_hint: str
     path: str = "recipe/(meta|recipe).yaml"
+    line_no: LineRange | None = None
 
 
 @dataclass(kw_only=True)
@@ -133,6 +135,7 @@ class PinnedDependencyOverridden(LinterMessage):
     output: str
     bad_specs: dict[str, list[str]]
     path: str = "recipe/(meta|recipe).yaml"
+    line_no: LineRange | None = None
 
     def _render_attributes(self):
         bad_specs_list = []
@@ -178,6 +181,7 @@ class InconclusiveMaintainerCheck(LinterMessage):
     )
     maintainer: str
     path: str = "recipe/(meta|recipe).yaml"
+    line_no: LineRange | None = None
 
     def _render_attributes(self):
         return {

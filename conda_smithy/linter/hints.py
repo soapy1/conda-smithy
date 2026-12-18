@@ -14,6 +14,7 @@ from conda.models.version import VersionOrder
 
 from conda_smithy.linter import conda_recipe_v1_linter
 from conda_smithy.linter import messages as msg
+from conda_smithy.linter.lint_file import lines_in_text, span_lines
 from conda_smithy.linter.messages.base import LinterMessage
 from conda_smithy.linter.utils import (
     VALID_PYTHON_BUILD_BACKENDS,
@@ -35,7 +36,7 @@ def _hint_pip_usage(build_section) -> Generator[LinterMessage]:
             scripts = [scripts]
         for script in scripts:
             if "python setup.py install" in script:
-                yield msg.r.UsePip()
+                yield msg.r.UsePip(line_no=build_section.find_line("script"))
 
 
 def _hint_legacy_pypi_url(
@@ -51,7 +52,7 @@ def _hint_legacy_pypi_url(
         source = source_section.get("url", "") or ""
         sources = [source] if isinstance(source, str) else source
         if any(s.startswith("https://pypi.io/") for s in sources):
-            yield msg.r.LegacyPypiUrl()
+            yield msg.r.LegacyPypiUrl(line_no=source_section.find_line("url"))
 
 
 def _hint_suggest_noarch(
@@ -94,7 +95,7 @@ def _hint_suggest_noarch(
                             no_arch_possible = False
                             break
                 if no_arch_possible:
-                    yield msg.r.SuggestNoarch()
+                    yield msg.r.SuggestNoarch(line_no=build_reqs.find_line("pip"))
 
 
 def _hint_shellcheck_usage(
@@ -215,9 +216,9 @@ def _hint_check_spdx(about_section) -> Generator[LinterMessage]:
 
     expected_licenses, expected_exceptions = _spdx_license_list_data()
     if set(filtered_licenses) - expected_licenses:
-        yield msg.r.LicenseSpdx()
+        yield msg.r.LicenseSpdx(line_no=about_section.find_line("license"))
     if set(parsed_exceptions) - expected_exceptions:
-        yield msg.r.InvalidLicenseException()
+        yield msg.r.InvalidLicenseException(line_no=about_section.find_line("license"))
 
 
 def _hint_pip_no_build_backend(
@@ -252,7 +253,9 @@ def _hint_pip_no_build_backend(
                 break
 
         if not found_backend:
-            yield msg.r.PythonBuildBackendHost(package_name=package_name)
+            yield msg.r.PythonBuildBackendHost(
+                package_name=package_name, line_no=host_or_build_section.line_range
+            )
 
 
 def _hint_noarch_python_use_python_min_inner(
@@ -385,7 +388,12 @@ def _hint_noarch_python_use_python_min(
         )
 
     if recommendations:
-        yield msg.r.PythonMinPin(recommendations=recommendations)
+        yield msg.r.PythonMinPin(
+            recommendations=recommendations,
+            line_no=outputs_section.line_range
+            if outputs_section
+            else span_lines(host_reqs.line_range, run_reqs.line_range),
+        )
 
 
 def _hint_redundant_python_min(
@@ -394,12 +402,14 @@ def _hint_redundant_python_min(
     if recipe_version == 1:
         context = meta.get("context")
         declared = context.get("python_min") if isinstance(context, Mapping) else None
+        line_no = meta.find_line("context.python_min")
     else:
         match = re.search(
             r"""{%\s*set\s+python_min\s*=\s*["']([^"']+)["']""",
             recipe_text or "",
         )
         declared = match.group(1) if match else None
+        line_no = lines_in_text(recipe_text, match.start(), match.end()) if match else None
 
     if (
         declared is None
@@ -415,7 +425,7 @@ def _hint_redundant_python_min(
     if global_python_min is not None and VersionOrder(declared) <= VersionOrder(
         global_python_min
     ):
-        yield msg.r.RedundantPythonMin(value=declared)
+        yield msg.r.RedundantPythonMin(value=declared, line_no=line_no)
 
 
 def _python_tests_cover_latest(tests_section, run_reqs):
@@ -464,14 +474,15 @@ def _hint_noarch_python_test_latest(
                     output.get("tests"),
                     output_run_reqs,
                     output.get("build", {}).get("noarch"),
+                    outputs_section.find_line(output),
                 )
             )
     else:
-        scopes.append((tests_section, run_reqs, noarch_value))
+        scopes.append((tests_section, run_reqs, noarch_value, tests_section.line_range))
 
-    for tests, run, noarch in scopes:
+    for tests, run, noarch, line_no in scopes:
         if noarch == "python" and not _python_tests_cover_latest(tests, run):
-            yield msg.r.NoarchPythonTestLatest()
+            yield msg.r.NoarchPythonTestLatest(line_no=line_no)
             return
 
 
@@ -499,16 +510,17 @@ def _hint_python_version_independent_test_latest(
                     output.get("tests"),
                     output_run_reqs,
                     output.get("build", {}),
+                    outputs_section.find_line(output),
                 )
             )
     else:
-        scopes.append((tests_section, run_reqs, build_section))
+        scopes.append((tests_section, run_reqs, build_section, tests_section.line_range))
 
-    for tests, run, build in scopes:
+    for tests, run, build, line_no in scopes:
         if get_version_independent(
             build or {}, "python", recipe_version
         ) and not _python_tests_cover_latest(tests, run):
-            yield msg.r.PythonVersionIndependentTestLatest()
+            yield msg.r.PythonVersionIndependentTestLatest(line_no=line_no)
             return
 
 
@@ -527,11 +539,23 @@ def _hint_abi3_cross_python_run_exports(
     scopes = []
     if outputs_section:
         for output in outputs_section:
-            scopes.append((output.get("requirements") or {}, output.get("build") or {}))
+            scopes.append(
+                (
+                    output.get("requirements") or {},
+                    output.get("build") or {},
+                    outputs_section.find_line(output),
+                )
+            )
     else:
-        scopes.append((requirements_section or {}, build_section or {}))
+        scopes.append(
+            (
+                requirements_section or {},
+                build_section or {},
+                requirements_section.find_line("ignore_run_exports"),
+            )
+        )
 
-    for requirements, build in scopes:
+    for requirements, build, line_no in scopes:
         if not isinstance(requirements, Mapping):
             continue
         # the cross-python run-export only pins Python for recipes that are
@@ -554,7 +578,7 @@ def _hint_abi3_cross_python_run_exports(
             continue
         from_package = flatten_v1_if_else(ignore_run_exports.get("from_package") or [])
         if any(CROSS_PYTHON_RE.match(str(entry).strip()) for entry in from_package):
-            yield msg.r.Abi3CrossPythonRunExports()
+            yield msg.r.Abi3CrossPythonRunExports(line_no=line_no)
             return
 
 
@@ -648,12 +672,20 @@ def _hint_abi3_missing_abi3audit(
                     output.get(tests_key),
                     output.get("build") or {},
                     output.get("requirements") or {},
+                    outputs_section.find_line(output),
                 )
             )
     else:
-        scopes.append((test_section, build_section or {}, requirements_section or {}))
+        scopes.append(
+            (
+                test_section,
+                build_section or {},
+                requirements_section or {},
+                test_section.line_range or build_section.line_range,
+            )
+        )
 
-    for tests, build, requirements in scopes:
+    for tests, build, requirements, line_no in scopes:
         if not isinstance(build, Mapping):
             continue
         # `noarch` packages ship no compiled extension, so there is nothing
@@ -668,7 +700,7 @@ def _hint_abi3_missing_abi3audit(
         if not _requires_python_abi3(requirements):
             continue
         if not _mentions_abi3audit(tests, recipe_version):
-            yield msg.r.Abi3MissingAbi3Audit()
+            yield msg.r.Abi3MissingAbi3Audit(line_no=line_no)
             return
 
 
@@ -678,6 +710,7 @@ def _hint_space_separated_specs(
     outputs_section,
 ) -> Generator[LinterMessage]:
     report = {}
+    report_lines = {}
     for req_type, reqs in {
         **requirements_section,
         "test": test_section.get("requires") or (),
@@ -687,6 +720,13 @@ def _hint_space_separated_specs(
         ]
         if bad_specs:
             report.setdefault("top-level", {})[req_type] = bad_specs
+            if req_type == "test":
+                lines = [test_section.find_line("requires", spec) for spec in bad_specs]
+            else:
+                lines = [
+                    requirements_section.find_line(req_type, spec) for spec in bad_specs
+                ]
+            report_lines["top-level"] = span_lines(report_lines.get("top-level"), *lines)
     for i, output in enumerate(outputs_section):
         requirements_section = output.get("requirements") or {}
         if not hasattr(requirements_section, "items"):
@@ -700,13 +740,18 @@ def _hint_space_separated_specs(
         }.items():
             bad_specs = [req for req in reqs if not _ensure_spec_space_separated(req)]
             if bad_specs:
-                report.setdefault(output.get("name", f"output {i}"), {})[
-                    req_type
-                ] = bad_specs
+                output_name = output.get("name", f"output {i}")
+                report.setdefault(output_name, {})[req_type] = bad_specs
+                path = "test.requires" if req_type == "test" else f"requirements.{req_type}"
+                report_lines[output_name] = span_lines(
+                    report_lines.get(output_name),
+                    *(output.find_line(path, spec) for spec in bad_specs),
+                )
 
     for output, requirements in report.items():
-
-        yield msg.r.SpaceSeparatedSpecs(output=output, bad_specs=requirements)
+        yield msg.r.SpaceSeparatedSpecs(
+            output=output, bad_specs=requirements, line_no=report_lines.get(output)
+        )
 
 
 def _ensure_spec_space_separated(spec: str) -> bool:
@@ -811,8 +856,16 @@ def _hint_rattler_build_sp_dir(
         return
 
     text = recipe_text or ""
-    if SP_DIR_DEFINITION_RE.search(text) or PREFIX_SITE_PACKAGES_RE.search(text):
-        yield msg.r.RattlerSpdir()
+    matches = [
+        *SP_DIR_DEFINITION_RE.finditer(text),
+        *PREFIX_SITE_PACKAGES_RE.finditer(text),
+    ]
+    if matches:
+        yield msg.r.RattlerSpdir(
+            line_no=span_lines(
+                *(lines_in_text(text, m.start(), m.end()) for m in matches)
+            )
+        )
 
 
 def _check_pin_overridden(
@@ -877,11 +930,15 @@ def _hint_dependency_pins(
         potential_pins.update(pin_yaml.keys())
 
     report = {}
+    report_lines = {}
     bad_specs = list(
         _check_pin_overridden(requirements_section, potential_pins, recipe_version)
     )
     if bad_specs:
         report.setdefault("top-level", {})["host"] = bad_specs
+        report_lines["top-level"] = span_lines(
+            *(requirements_section.find_line("host", spec) for spec in bad_specs)
+        )
     for i, output in enumerate(outputs_section):
         requirements_section = output.get("requirements") or {}
         if not hasattr(requirements_section, "items"):
@@ -891,10 +948,14 @@ def _hint_dependency_pins(
             _check_pin_overridden(requirements_section, potential_pins, recipe_version)
         )
         if bad_specs:
-            report.setdefault(output.get("name", f"output {i}"), {})["host"] = bad_specs
+            output_name = output.get("name", f"output {i}")
+            report.setdefault(output_name, {})["host"] = bad_specs
+            report_lines[output_name] = outputs_section.find_line(output)
 
     for output, requirements in report.items():
-        yield msg.cf.PinnedDependencyOverridden(output=output, bad_specs=requirements)
+        yield msg.cf.PinnedDependencyOverridden(
+            output=output, bad_specs=requirements, line_no=report_lines.get(output)
+        )
 
 
 def _hint_deprecated_environment_variables(

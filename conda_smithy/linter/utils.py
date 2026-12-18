@@ -22,7 +22,7 @@ from requests.exceptions import Timeout
 
 from conda_smithy.deprecations import deprecated
 from conda_smithy.linter import messages as msg
-from conda_smithy.linter.messages.base import LinterMessage
+from conda_smithy.linter.messages.base import LineRange, LinterMessage
 from conda_smithy.utils import get_yaml
 
 FIELDS = copy.deepcopy(_CONDA_BUILD_FIELDS)
@@ -122,6 +122,7 @@ def _get_meta_section(
                 name=name,
                 section_type=type(section).__name__,
                 allowed_types=["dictionary"],
+                line_no=_find_line(parent, name),
             )
         )
         section = {}
@@ -138,6 +139,12 @@ def get_meta_section(parent, name, lints):
     ret = _get_meta_section(parent, name, structured_lints)
     lints.extend(x.as_string() for x in structured_lints)
     return ret
+
+
+def _find_line(parent: Any, name: str) -> Optional[LineRange]:
+    """The lines of ``name`` in ``parent``, if it knows where it is in the file."""
+    find_line = getattr(parent, "find_line", None)
+    return find_line(name) if find_line is not None else None
 
 
 def get_recipe_v1_section(meta, name) -> Union[dict, list[dict]]:
@@ -170,6 +177,7 @@ def _get_list_section(
                 name=name,
                 section_type=section_type,
                 allowed_types=["dictionary", "list"] if allow_single else ["list"],
+                line_no=_find_line(parent, name),
             )
         )
         return [{}]
@@ -253,7 +261,7 @@ def jinja_lines(lines):
 
 
 def _lint_recipe_name_str(
-    recipe_name: str, recipe_version: int
+    recipe_name: str, recipe_version: int, line_no: Optional[LineRange] = None
 ) -> Generator[LinterMessage]:
     # Avoid false positives if the recipe is using variables
     # from conda_build_config.yaml.
@@ -261,13 +269,15 @@ def _lint_recipe_name_str(
     if recipe_version == 1 and "${{" in recipe_name:
         return
     if re.match(r"^[a-z0-9_\-.]+$", recipe_name) is None:
-        yield msg.r.InvalidPackageName()
+        yield msg.r.InvalidPackageName(line_no=line_no)
 
 
 # TODO: when we remove deprecated lint functions, let's redo this into a single lint.
-def _lint_package_version_str(version: Optional[str]) -> Generator[LinterMessage]:
+def _lint_package_version_str(
+    version: Optional[str], line_no: Optional[LineRange] = None
+) -> Generator[LinterMessage]:
     if version is None:
-        yield msg.r.MissingVersion()
+        yield msg.r.MissingVersion(line_no=line_no)
 
     ver = str(version)
 
@@ -278,7 +288,7 @@ def _lint_package_version_str(version: Optional[str]) -> Generator[LinterMessage
     try:
         VersionOrder(ver)
     except InvalidVersionSpec as e:
-        yield msg.r.InvalidVersion(version=ver, error=str(e))
+        yield msg.r.InvalidVersion(version=ver, error=str(e), line_no=line_no)
 
 
 PINNING_FEEDSTOCK_RAW = (

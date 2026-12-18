@@ -1,5 +1,5 @@
 import re
-from collections import UserDict
+from collections import UserDict, UserList
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Optional
 
@@ -285,15 +285,29 @@ class LintFileSection(UserDict):
         if isinstance(value, Sequence) and not isinstance(value, str):
             # mappings become sections; other items (e.g. requirement
             # strings) can't be one, so they are kept as they are
-            return [
+            return LintFileList(
                 (
                     self._make_section([*path, i], item)
                     if isinstance(item, Mapping)
                     else item
                 )
                 for i, item in enumerate(value)
-            ]
+            ).located_at(self, name)
         return default_value
+
+    def with_data(self, data: Mapping) -> "LintFileSection":
+        """A section holding ``data`` instead, at this section's place in the file.
+
+        For data derived from this section (e.g. v1 requirements with their
+        ``if``/``then`` conditionals resolved): lines are still looked up in
+        this section's text.
+        """
+        section = LintFileSection(start_index=self._start_index)
+        section.update(data)
+        section._file_path = self._file_path
+        section._is_section = self._is_section
+        section.raw = self._raw
+        return section
 
     def _make_section(self, path: list[str | int], value: Mapping) -> "LintFileSection":
         """A ``LintFileSection`` for ``value``, found at ``path`` in this section."""
@@ -309,3 +323,117 @@ class LintFileSection(UserDict):
                 "\n".join(raw_lines[first : first + lines.end - lines.start + 1]) + "\n"
             )
         return section
+
+    def find_value(self, match: Any) -> Optional[LineRange]:
+        """Return the lines of the first value in ``raw`` that matches ``match``.
+
+        Unlike ``find_line``, no key is needed: the whole section is searched.
+        ``match`` is a value to compare with ``==``, or a callable that takes
+        a value and returns whether it matches. Only scalars are compared:
+        list items, such as requirements, and the values of keys. For a list
+        item the range is the item's lines; for a key's value it starts at
+        the key.
+
+        >>> lf.find_value("toolchain")  # requirements: build: - toolchain
+        LineRange(start=14, end=14)
+        >>> lf.find_value(lambda v: v.startswith("sysroot_linux"))
+        LineRange(start=16, end=16)
+        """
+        return next(self._find_values(self._parsed_raw(), match), None)
+
+    def _find_values(self, node: Any, match: Any) -> Iterator[LineRange]:
+        def matches(value: Any) -> bool:
+            if isinstance(value, Mapping) or (
+                isinstance(value, Sequence) and not isinstance(value, str)
+            ):
+                return False
+            try:
+                return bool(match(value)) if callable(match) else value == match
+            except Exception:
+                return False
+
+        lc = getattr(node, "lc", None)
+        if isinstance(node, Mapping):
+            items = node.items()
+        elif isinstance(node, Sequence) and not isinstance(node, str):
+            items = enumerate(node)
+        else:
+            return
+        for k, v in items:
+            if matches(v) and lc is not None:
+                try:
+                    # mappings: [key_line, key_col, value_line, value_col]
+                    # sequences: [line, col]; all 0-based
+                    position = lc.data[k]
+                except (KeyError, IndexError, TypeError):
+                    position = None
+                if position is not None:
+                    line, col = position[0], position[1]
+                    value_line = position[2] if len(position) > 2 else line
+                    end = self._last_line(v, value_line, col)
+                    yield LineRange(
+                        line + self._start_index, max(line, end) + self._start_index
+                    )
+            yield from self._find_values(v, match)
+
+
+def span_lines(*ranges: Optional[LineRange]) -> Optional[LineRange]:
+    """The smallest range covering all the given ranges; ``None`` ones are skipped."""
+    ranges = [r for r in ranges if r is not None]
+    if not ranges:
+        return None
+    return LineRange(min(r.start for r in ranges), max(r.end for r in ranges))
+
+
+def lines_in_text(text: str, start: int, end: Optional[int] = None) -> LineRange:
+    """The 1-based lines of ``text[start:end]``, from character offsets."""
+    first = text.count("\n", 0, start) + 1
+    last = text.count("\n", 0, max(start, (end or start + 1) - 1)) + 1
+    return LineRange(first, last)
+
+
+def lines_from_indexes(indexes: list[int], base: int = 0) -> Optional[LineRange]:
+    """The range covering line ``indexes``, which count from ``base`` (0 or 1)."""
+    if not indexes:
+        return None
+    return LineRange(min(indexes) + 1 - base, max(indexes) + 1 - base)
+
+
+class LintFileList(UserList):
+    """A list from a recipe section that knows where it is in the file.
+
+    Returned by ``LintFileSection.get_section`` for list values, and can be
+    built around derived data (e.g. requirements with v1 conditionals
+    resolved) with ``LintFileList(data).located_at(section, key)``. Lines
+    are looked up in ``section`` at ``key``; without a location, lookups
+    return ``None``.
+    """
+
+    _section: Optional[LintFileSection] = None
+    _key: Optional[str] = None
+
+    def located_at(self, section: Any, key: str) -> "LintFileList":
+        """Set where the list is: under ``key`` in ``section``. Returns ``self``."""
+        if isinstance(section, LintFileSection):
+            self._section = section
+            self._key = key
+        return self
+
+    @property
+    def line_range(self) -> Optional[LineRange]:
+        """The lines of the whole list, from its key."""
+        if self._section is None:
+            return None
+        return self._section.find_line(self._key)
+
+    def find_line(self, value: Any = _MISSING) -> Optional[LineRange]:
+        """The lines of the first item equal to ``value`` (the whole list if omitted).
+
+        >>> run_reqs.find_line("python")  # run:\n  - python
+        LineRange(start=19, end=19)
+        """
+        if self._section is None:
+            return None
+        if value is _MISSING:
+            return self.line_range
+        return self._section.find_line(self._key, value)
