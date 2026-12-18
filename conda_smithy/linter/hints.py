@@ -8,14 +8,18 @@ import subprocess
 import sys
 from collections.abc import Generator, Mapping
 from glob import glob
-from typing import Any
+from typing import Any, Optional
 
 from conda.models.version import VersionOrder
 
 from conda_smithy.linter import conda_recipe_v1_linter
 from conda_smithy.linter import messages as msg
-from conda_smithy.linter.lint_file import lines_in_text, span_lines
-from conda_smithy.linter.messages.base import LinterMessage
+from conda_smithy.linter.lint_file import (
+    LintFileSection,
+    lines_in_text,
+    span_lines,
+)
+from conda_smithy.linter.messages.base import LineRange, LinterMessage
 from conda_smithy.linter.utils import (
     VALID_PYTHON_BUILD_BACKENDS,
     _get_all_test_requirements,
@@ -911,6 +915,23 @@ def _check_pin_overridden(
             yield spec
 
 
+def _spec_lines(requirements_section, specs) -> Optional[LineRange]:
+    """The lines spanned by ``specs`` in a requirements section.
+
+    A spec is looked for in ``host`` first, then anywhere in the section
+    (e.g. in the ``then:`` of a v1 conditional).
+    """
+    if not isinstance(requirements_section, LintFileSection):
+        return None
+    return span_lines(
+        *(
+            requirements_section.find_line("host", spec)
+            or requirements_section.find_value(spec)
+            for spec in specs
+        )
+    )
+
+
 def _hint_dependency_pins(
     requirements_section,
     outputs_section,
@@ -936,9 +957,7 @@ def _hint_dependency_pins(
     )
     if bad_specs:
         report.setdefault("top-level", {})["host"] = bad_specs
-        report_lines["top-level"] = span_lines(
-            *(requirements_section.find_line("host", spec) for spec in bad_specs)
-        )
+        report_lines["top-level"] = _spec_lines(requirements_section, bad_specs)
     for i, output in enumerate(outputs_section):
         requirements_section = output.get("requirements") or {}
         if not hasattr(requirements_section, "items"):
@@ -950,7 +969,14 @@ def _hint_dependency_pins(
         if bad_specs:
             output_name = output.get("name", f"output {i}")
             report.setdefault(output_name, {})["host"] = bad_specs
-            report_lines[output_name] = outputs_section.find_line(output)
+            output_requirements = (
+                output.get_section("requirements")
+                if isinstance(output, LintFileSection)
+                else None
+            )
+            report_lines[output_name] = _spec_lines(
+                output_requirements, bad_specs
+            ) or outputs_section.find_line(output)
 
     for output, requirements in report.items():
         yield msg.cf.PinnedDependencyOverridden(

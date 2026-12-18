@@ -168,12 +168,36 @@ def recipe_file_name(recipe_dir: str, recipe_version: int = 0) -> str:
     return recipe_fname_v0 if recipe_version == 0 else recipe_fname_v1
 
 
+def _located_section(meta: LintFileSection, name: str, data: Any) -> Any:
+    """
+    Return ``data`` (the validated contents of section ``name``) in a form
+    that can still tell where that section is in the recipe file.
+    """
+    section = meta.get_section(name)
+    if isinstance(data, Mapping):
+        if not isinstance(section, LintFileSection):
+            section = LintFileSection()
+        return section if section == data else section.with_data(data)
+    if isinstance(data, (list, LintFileList)):
+        if isinstance(section, LintFileList) and section == data:
+            return section
+        if isinstance(section, LintFileSection) and data == [section]:
+            # a single mapping (e.g. a v0 `source`) wrapped in a list
+            return LintFileList([section]).located_at(meta, name)
+        return LintFileList(data).located_at(meta, name)
+    return data
+
+
 def lint_recipe(
     meta: Any,
     recipe_dir: Optional[str] = None,
     conda_forge: bool = False,
     recipe_version: int = 0,
 ) -> Generator[LinterMessage]:
+    if not isinstance(meta, LintFileSection):
+        # a plain mapping (e.g. from an external caller) has no file text, so
+        # its lints have no line numbers
+        meta = LintFileSection(**meta)
     major_sections = list(meta.keys())
     feedstock_config_keys = _get_feedstock_config(recipe_dir)
     lints_to_skip = feedstock_config_keys.get("linter", {}).get("skip", [])
@@ -197,21 +221,26 @@ def lint_recipe(
             return
 
     structured_lints = []
-    sources_section = meta.get_section("source", [])
+
+    def located_section(name: str) -> Any:
+        data = _get_section(meta, name, structured_lints, recipe_version)
+        return _located_section(meta, name, data)
+
+    sources_section = located_section("source")
     if isinstance(sources_section, LintFileSection):
         # a single source may be written as a mapping instead of a list
         sources_section = [sources_section]
-    _get_section(meta, "source", structured_lints, recipe_version)
-    
-    build_section = meta.get_section("build", LintFileSection())
-    _get_section(meta, "build", structured_lints, recipe_version)
-    
-    requirements_section = meta.get_section("requirements", LintFileSection())
+
+    build_section = located_section("build")
+
     # the requirement lists as the lints expect them (for v1, `if`/`then`
     # conditionals are resolved); their lines come from requirements_section
     requirements_data = _get_section(
         meta, "requirements", structured_lints, recipe_version
     )
+    requirements_section = meta.get_section("requirements")
+    if not isinstance(requirements_section, LintFileSection):
+        requirements_section = LintFileSection()
     build_requirements = LintFileList(
         requirements_data.get("build") or []
     ).located_at(requirements_section, "build")
@@ -219,25 +248,12 @@ def lint_recipe(
         requirements_section, "run"
     )
     
-    if recipe_version == 1:
-        _get_section(meta, "tests", structured_lints, recipe_version)
-        test_section = meta.get_section("tests", {})
-    else:
-        _get_section(meta, "test", structured_lints, recipe_version)
-        test_section = meta.get_section("test", LintFileSection())
+    test_section = located_section("tests" if recipe_version == 1 else "test")
+    about_section = located_section("about")
+    extra_section = located_section("extra")
+    package_section = located_section("package")
+    outputs_section = located_section("outputs")
 
-    _get_section(meta, "about", structured_lints, recipe_version)
-    about_section = meta.get_section("about", LintFileSection())
-
-    extra_section = meta.get_section("extra", LintFileSection())
-    _get_section(meta, "extra", structured_lints, recipe_version)
-
-    package_section = meta.get_section("package", LintFileSection())
-    _get_section(meta, "package", structured_lints, recipe_version)
-    
-    outputs_section = meta.get_section("outputs", [])
-    _get_section(meta, "outputs", structured_lints, recipe_version)
-    
     yield from structured_lints
 
     recipe_dirname = os.path.basename(recipe_dir) if recipe_dir else "recipe"
@@ -782,21 +798,13 @@ def _run_conda_forge_specific(
     test_reqs = _get_all_test_requirements(meta, structured_lints, recipe_version)
     yield from structured_lints
 
-    # the same data, but able to tell where it is in the recipe file
-    def located(name: str, data: Any) -> Any:
-        if isinstance(data, Mapping):
-            section = located_meta.get_section(name)
-            if not isinstance(section, LintFileSection):
-                section = LintFileSection()
-            return section.with_data(data)
-        if isinstance(data, list):
-            return LintFileList(data).located_at(located_meta, name)
-        return data
-
-    requirements_section = located("requirements", requirements_section)
-    outputs_section = located("outputs", outputs_section)
-    build_section = located("build", build_section)
-    test_section = located("tests" if recipe_version == 1 else "test", test_section)
+    test_name = "tests" if recipe_version == 1 else "test"
+    requirements_section = _located_section(
+        located_meta, "requirements", requirements_section
+    )
+    outputs_section = _located_section(located_meta, "outputs", outputs_section)
+    build_section = _located_section(located_meta, "build", build_section)
+    test_section = _located_section(located_meta, test_name, test_section)
 
     # Fetch list of recipe maintainers
     maintainers = extra_section.get("recipe-maintainers", [])
@@ -1189,6 +1197,25 @@ def get_meta_yaml(recipe_dir: str, build_tool: str) -> dict:
     return lf
 
 
+_RECIPE_FILE_PATHS = {
+    "recipe/(meta|recipe).yaml",
+    "recipe/meta.yaml",
+    "recipe/recipe.yaml",
+}
+
+
+def _is_recipe_file_message(message: LinterMessage) -> bool:
+    """Whether ``message`` is about the recipe file (meta.yaml or recipe.yaml)."""
+    path = getattr(message, "path", None)
+    if not isinstance(path, str):
+        return False
+    # some messages carry the recipe file's actual path
+    return path in _RECIPE_FILE_PATHS or os.path.basename(path) in (
+        "meta.yaml",
+        "recipe.yaml",
+    )
+
+
 def main(recipe_dir, conda_forge=False, return_hints=False, feedstock_dir=None):
     recipe_dir, build_tool = find_recipe_directory(recipe_dir, feedstock_dir)
     meta = get_meta_yaml(recipe_dir, build_tool)
@@ -1205,11 +1232,12 @@ def main(recipe_dir, conda_forge=False, return_hints=False, feedstock_dir=None):
         lint_recipe(meta, recipe_dir, conda_forge, recipe_version=recipe_version)
     )
 
+    # only messages about the recipe file itself get its path; others (e.g.
+    # about conda-forge.yml or conda_build_config.yaml) keep their own text
     recipe_fname = recipe_file_name(recipe_dir, recipe_version)
-    for lint in lints:
-        lint.source_path = recipe_fname
-    for hint in hints:
-        hint.source_path = recipe_fname
+    for message in (*lints, *hints):
+        if _is_recipe_file_message(message):
+            message.source_path = recipe_fname
 
     results = [x.as_string() for x in lints]
     results.extend([_format_validation_msg(err) for err in validation_errors])

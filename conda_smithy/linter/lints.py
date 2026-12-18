@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from conda.models.version import VersionOrder
 from conda_smithy.linter.lint_file import (
+    LintFileList,
     LintFileSection,
     lines_from_indexes,
     lines_in_text,
@@ -324,7 +325,7 @@ def _lint_subheaders(major_sections, meta) -> Generator[LinterMessage]:
         ):
             # a v0 `source` may be a single mapping instead of a list
             located_section = [located_section]
-        elif not isinstance(located_section, (LintFileSection, list)):
+        elif not isinstance(located_section, (LintFileSection, LintFileList)):
             continue
         for subsection in located_section:
             if (
