@@ -22,6 +22,7 @@ from requests.exceptions import Timeout
 
 from conda_smithy.deprecations import deprecated
 from conda_smithy.linter import messages as msg
+from conda_smithy.linter.lint_file import LintFileList, LintFileSection
 from conda_smithy.linter.messages.base import LineRange, LinterMessage
 from conda_smithy.utils import get_yaml
 
@@ -80,21 +81,6 @@ VALID_PYTHON_BUILD_BACKENDS = [
 ]
 
 
-# TODO: Remove structured_lints arg here and below, once we have proper schema check in place.
-def _get_section(
-    parent: dict,
-    name: str,
-    structured_lints: list[LinterMessage],
-    recipe_version: int = 0,
-) -> dict:
-    if recipe_version == 0:
-        return _get_meta_section(parent, name, structured_lints)
-    elif recipe_version == 1:
-        return get_recipe_v1_section(parent, name)
-    else:
-        raise ValueError(f"Unknown recipe version: {recipe_version}")
-
-
 @deprecated(
     "2026.11",
     "2027.2",
@@ -102,6 +88,18 @@ def _get_section(
 )
 def get_section(parent, name, lints, recipe_version: int = 0) -> dict:
     structured_lints = []
+    def _get_section(
+        parent: dict,
+        name: str,
+        structured_lints: list[LinterMessage],
+        recipe_version: int = 0,
+    ) -> dict:
+        if recipe_version == 0:
+            return _get_meta_section(parent, name, structured_lints)
+        elif recipe_version == 1:
+            return get_recipe_v1_section(parent, name)
+        else:
+            raise ValueError(f"Unknown recipe version: {recipe_version}")
     ret = _get_section(parent, name, structured_lints, recipe_version)
     lints.extend(x.as_string() for x in structured_lints)
     return ret
@@ -366,10 +364,11 @@ def flatten_v1_if_else(requirements: list[str | dict] | str) -> list[str]:
 
 
 def _get_all_test_requirements(
-    meta: dict, structured_lints: list[LinterMessage], recipe_version: int
+    meta: LintFileSection, structured_lints: list[LinterMessage], recipe_version: int
 ) -> list[str]:
+    # TODO: I think this can be removed?
     if recipe_version == 1:
-        test_section = _get_section(meta, "tests", structured_lints, recipe_version)
+        test_section = meta.get_section("tests", LintFileSection())
         test_reqs = []
         for test_element in test_section:
             # `tests` written as a mapping, or an entry written as a bare string,
@@ -390,7 +389,7 @@ def _get_all_test_requirements(
                 else:
                     test_reqs.append("python")
     else:
-        test_section = _get_section(meta, "test", structured_lints, recipe_version)
+        test_section = meta.get_section("test", LintFileSection())
         test_reqs = test_section.get("requires") or []
     return test_reqs
 

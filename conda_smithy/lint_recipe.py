@@ -1,4 +1,5 @@
 import copy
+from curses import meta
 import json
 import logging
 import os
@@ -82,6 +83,7 @@ from conda_smithy.linter.lints import (
     _lint_rust_licenses_are_bundled,
     _lint_section_order,
     _lint_selectors_should_be_in_tidy_form,
+    _lint_section_types,
     _lint_should_be_empty_line,
     _lint_single_space_in_pinned_requirements,
     _lint_sources_should_have_hash,
@@ -96,7 +98,7 @@ from conda_smithy.linter.utils import (
     EXPECTED_SECTION_ORDER,
     RATTLER_BUILD_TOOL,
     _get_all_test_requirements,
-    _get_section,
+    # _get_section,
     _lint_recipe_name_str,
     find_local_config_file,
     flatten_v1_if_else,
@@ -212,6 +214,8 @@ def lint_recipe(
         yield msg.r.DuplicateRecipes()
         return
 
+    # TODO: v1 recipes need to be loaded with rattler_loader (see get_recipe_v1_section).
+    # Refactor this to extract a helper function that loads v0 or v1 recipe.
     recipe_fname = recipe_file_name(recipe_dir, recipe_version=recipe_version)
 
     if recipe_version == 1:
@@ -220,41 +224,24 @@ def lint_recipe(
             yield msg.r.UnsupportedSchemaVersion(schema_version=schema_version, line_no=meta.find_line("schema_version"))
             return
 
-    structured_lints = []
-
-    def located_section(name: str) -> Any:
-        data = _get_section(meta, name, structured_lints, recipe_version)
-        return _located_section(meta, name, data)
-
-    sources_section = located_section("source")
-    if isinstance(sources_section, LintFileSection):
-        # a single source may be written as a mapping instead of a list
-        sources_section = [sources_section]
-
-    build_section = located_section("build")
+    sources_section = meta.get_section("source", LintFileList())
+    if not isinstance(sources_section, (LintFileList, list)):
+        sources_section = LintFileList([sources_section]).located_at(meta, "source")
+    build_section = meta.get_section("build", LintFileSection())
 
     # the requirement lists as the lints expect them (for v1, `if`/`then`
     # conditionals are resolved); their lines come from requirements_section
-    requirements_data = _get_section(
-        meta, "requirements", structured_lints, recipe_version
-    )
-    requirements_section = meta.get_section("requirements")
-    if not isinstance(requirements_section, LintFileSection):
-        requirements_section = LintFileSection()
-    build_requirements = LintFileList(
-        requirements_data.get("build") or []
-    ).located_at(requirements_section, "build")
-    run_reqs = LintFileList(requirements_data.get("run") or []).located_at(
-        requirements_section, "run"
-    )
+    requirements_section = meta.get_section("requirements", LintFileSection())
+    build_requirements = requirements_section.get_section("build", LintFileList())
+    run_reqs = requirements_section.get_section("run", LintFileList())
     
-    test_section = located_section("tests" if recipe_version == 1 else "test")
-    about_section = located_section("about")
-    extra_section = located_section("extra")
-    package_section = located_section("package")
-    outputs_section = located_section("outputs")
+    test_section = meta.get_section("tests", LintFileSection()) if recipe_version == 1 else  meta.get_section("test", LintFileSection())
+    about_section = meta.get_section("about", LintFileSection())
+    extra_section = meta.get_section("extra", LintFileSection())
+    package_section = meta.get_section("package", LintFileSection())
+    outputs_section = meta.get_section("outputs", LintFileList())
 
-    yield from structured_lints
+    yield from _lint_section_types(meta)
 
     recipe_dirname = os.path.basename(recipe_dir) if recipe_dir else "recipe"
     is_staged_recipes = recipe_dirname != "recipe"
@@ -753,7 +740,7 @@ def _team_exists(org_team: str) -> Optional[bool]:
 
 
 def _run_conda_forge_specific(
-    meta, recipe_dir, recipe_version: int = 0, feedstock_config=None
+    meta: LintFileSection, recipe_dir, recipe_version: int = 0, feedstock_config=None
 ) -> Generator[LinterMessage]:
     if recipe_version == 1:
         recipe_fname = os.path.join(recipe_dir or "", "recipe.yaml")
@@ -764,47 +751,25 @@ def _run_conda_forge_specific(
         feedstock_config = _get_feedstock_config(recipe_dir)
     lints_to_skip = feedstock_config.get("linter", {}).get("skip", [])
 
-    # for line numbers; a plain dict (e.g. from tests) has none, so lookups
-    # in it find nothing
-    if isinstance(meta, LintFileSection):
-        located_meta = meta
-    else:
-        located_meta = LintFileSection()
-        located_meta.update(meta)
-
     # Retrieve sections from meta
     structured_lints = []
-    package_section = _get_section(
-        meta, "package", structured_lints, recipe_version=recipe_version
-    )
-    extra_section = _get_section(
-        meta, "extra", structured_lints, recipe_version=recipe_version
-    )
-    requirements_section = _get_section(
-        meta, "requirements", structured_lints, recipe_version=recipe_version
-    )
-    outputs_section = _get_section(
-        meta, "outputs", structured_lints, recipe_version=recipe_version
-    )
+    package_section = meta.get_section("package", LintFileSection())
+    extra_section = meta.get_section("extra", LintFileSection())
+    requirements_section = meta.get_section("requirements", LintFileSection())
+    outputs_section = meta.get_section("outputs", LintFileList())
 
-    build_section = _get_section(meta, "build", structured_lints, recipe_version)
+    build_section = meta.get_section("build", LintFileSection())
     noarch_value = build_section.get("noarch")
-    test_section = _get_section(
-        meta,
-        "tests" if recipe_version == 1 else "test",
-        structured_lints,
-        recipe_version,
-    )
+    test_section = meta.get_section("tests", LintFileSection()) if recipe_version == 1 else meta.get_section("test", LintFileSection())
     test_reqs = _get_all_test_requirements(meta, structured_lints, recipe_version)
     yield from structured_lints
 
     test_name = "tests" if recipe_version == 1 else "test"
-    requirements_section = _located_section(
-        located_meta, "requirements", requirements_section
-    )
-    outputs_section = _located_section(located_meta, "outputs", outputs_section)
-    build_section = _located_section(located_meta, "build", build_section)
-    test_section = _located_section(located_meta, test_name, test_section)
+    test_section = meta.get_section(test_name, LintFileSection())
+
+    requirements_section = meta.get_section("requirements", LintFileSection())
+    outputs_section = meta.get_section("outputs", LintFileList())
+    build_section = meta.get_section("build", LintFileSection())
 
     # Fetch list of recipe maintainers
     maintainers = extra_section.get("recipe-maintainers", [])
@@ -829,7 +794,7 @@ def _run_conda_forge_specific(
             yield msg.cf.MaintainerMissing(
                 maintainer=maintainer,
                 path=recipe_fname,
-                line_no=located_meta.find_line("extra.recipe-maintainers", maintainer),
+                line_no=meta.find_line("extra.recipe-maintainers", maintainer),
             )
         elif exists is None:
             # the existence check could not be completed (e.g. GitHub rate
@@ -838,7 +803,7 @@ def _run_conda_forge_specific(
             yield msg.cf.InconclusiveMaintainerCheck(
                 maintainer=maintainer,
                 path=recipe_fname,
-                line_no=located_meta.find_line("extra.recipe-maintainers", maintainer),
+                line_no=meta.find_line("extra.recipe-maintainers", maintainer),
             )
 
     # 3: if the recipe dir is inside the example dir
@@ -882,7 +847,7 @@ def _run_conda_forge_specific(
         dep_hint = specific_hints.get(dep)
         if dep_hint:
             msg.cf.PackageToAvoid(
-                package_hint=dep_hint, path=recipe_fname, line_no=located_meta.find_value(rq)
+                package_hint=dep_hint, path=recipe_fname, line_no=meta.find_value(rq)
             ).append_if_absent(req_hints, as_string=False)
     yield from req_hints
 
@@ -924,7 +889,7 @@ def _run_conda_forge_specific(
                     host_reqs = []
 
             name = out.get("name", "").strip()
-            output_requirements_section = located_meta.get_section(
+            output_requirements_section = meta.get_section(
                 f"outputs[{i}].requirements"
             )
             yield from _hint_pip_no_build_backend(

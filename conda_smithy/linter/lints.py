@@ -32,7 +32,7 @@ from conda_smithy.linter.utils import (
     REQUIREMENTS_ORDER,
     TEST_FILES,
     TEST_KEYS,
-    _get_section,
+    # _get_section,
     _lint_package_version_str,
     _lint_recipe_name_str,
     _wrap_hint,
@@ -51,6 +51,52 @@ from conda_smithy.utils import (
 
 logger = logging.getLogger(__name__)
 
+
+def _lint_section_types(meta: LintFileSection) -> Generator[LinterMessage]:
+    section_lints = []
+    for name in EXPECTED_SECTION_ORDER:
+        section = meta.get(name, {})
+
+        if name == "source":
+            if isinstance(section, Mapping):
+                pass
+            elif isinstance(section, Sequence) and not isinstance(section, str):
+                pass
+            else:
+                section_type = f"{type(section).__module__}.{type(section).__name__}"
+                section_lints.append(
+                    msg.r.SectionHasInvalidType(
+                        name=name,
+                        section_type=section_type,
+                        allowed_types=["dictionary", "list"],
+                        line_no=meta.find_line(name)
+                    )
+                )
+        
+        elif name == "outputs":
+            if isinstance(section, Sequence) and not isinstance(section, str):
+                pass
+            else:
+                section_type = f"{type(section).__module__}.{type(section).__name__}"
+                section_lints.append(
+                    msg.r.SectionHasInvalidType(
+                        name=name,
+                        section_type=section_type,
+                        allowed_types=["list"],
+                        line_no=meta.find_line(name)
+                    )
+                )
+        
+        elif not isinstance(section, Mapping):
+            section_lints.append(
+                msg.r.SectionHasInvalidType(
+                    name=name,
+                    section_type=type(section).__name__,
+                    allowed_types=["dictionary"],
+                    line_no=meta.find_line(name)
+                )
+            )
+    yield from section_lints
 
 def _lint_section_order(
     major_sections: list[str],
@@ -95,27 +141,31 @@ def _lint_about_contents(
 
 
 def _lint_feedstock_name_not_end_with_feedstock(
-    extra_section,
+    extra_section: LintFileSection,
 ) -> Generator[LinterMessage]:
+    if not isinstance(extra_section, Mapping):
+        return
     feedstock_name = extra_section.get("feedstock-name", "")
     if feedstock_name and feedstock_name.endswith("-feedstock"):
         yield msg.r.ExtraFeedstockNameSuffix(line_no=extra_section.find_line("feedstock-name"))
 
 
-def _lint_recipe_maintainers(extra_section) -> Generator[LinterMessage]:
-    if not extra_section.get("recipe-maintainers", []):
+def _lint_recipe_maintainers(extra_section: LintFileSection) -> Generator[LinterMessage]:
+    if not isinstance(extra_section, Mapping):
+        return
+    if not extra_section.get("recipe-maintainers"):
         yield msg.r.NoMaintainers(line_no=extra_section.line_range)
     if not (
-        isinstance(extra_section.get("recipe-maintainers", []), Sequence)
-        and not isinstance(extra_section.get("recipe-maintainers", []), str)
+        isinstance(extra_section.get("recipe-maintainers"), Sequence)
+        and not isinstance(extra_section.get("recipe-maintainers"), str)
     ):
         yield msg.r.MaintainersMustBeList(line_no=extra_section.find_line("recipe-maintainers"))
 
 
 def _lint_recipe_have_tests(
     recipe_dir: str,
-    test_section: list[dict[str, Any]],
-    outputs_section: list[dict[str, Any]],
+    test_section: LintFileSection,
+    outputs_section: LintFileList,
     recipe_version: int = 0,
 ) -> Generator[LinterMessage]:
     if recipe_version == 1:
@@ -135,7 +185,7 @@ def _lint_recipe_have_tests(
             no_test_hints = []
             if outputs_section:
                 for out in outputs_section:
-                    test_out = _get_section(out, "test", section_lints)
+                    test_out = out.get_section("test", LintFileSection())
                     if any(key in TEST_KEYS for key in test_out):
                         has_outputs_test = True
                     elif test_out.get("script", "").endswith((".bat", ".sh")):
@@ -317,7 +367,8 @@ def _lint_subheaders(major_sections, meta) -> Generator[LinterMessage]:
         expected_subsections = FIELDS.get(section, [])
         if not expected_subsections:
             continue
-        _get_section(meta, section, section_lints)
+        # TODO: replace section_lints
+        # _get_section(meta, section, section_lints)
         located_section = meta.get_section(section, [])
         if isinstance(located_section, LintFileSection) and section in (
             "source",
@@ -957,7 +1008,8 @@ def _lint_stdlib(
         )
 
     lints = []
-    outputs = _get_section(meta, "outputs", lints, recipe_version)
+    outputs = meta.get("outputs", [])
+    # outputs = _get_section(meta, "outputs", lints, recipe_version)
     output_reqs = [x.get("requirements", {}) for x in outputs]
 
     # deal with cb2 recipes (no build/host/run distinction)
