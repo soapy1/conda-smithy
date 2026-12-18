@@ -181,10 +181,10 @@ class LinterMessage:
         - `"isinstance"` will only result in an appended item if there are no other
           instances of this class in the list (potentially with other arguments).
         - `"str"` will only result in an appended item if there are no other items
-          in the list that match in string representation. Messages are compared
-          by their text only, so the same message found on different lines is
-          appended once; if the one already there has no `line_no`, it takes
-          this one's.
+          in the list that match in string representation. Messages with the
+          same text on different lines are different, and are both appended.
+          A message with no `line_no` matches the same text on any line; if the
+          one already there has no `line_no`, it takes this one's.
 
         If `as_string` is True, the appended `LinterMessage` is converted to
         a string (the default).
@@ -195,7 +195,11 @@ class LinterMessage:
 
             def test(a, b):
                 if isinstance(a, LinterMessage):
-                    return a._render_message() == b._render_message()
+                    return a._render_message() == b._render_message() and (
+                        a.line_no is None
+                        or b.line_no is None
+                        or a.line_no == b.line_no
+                    )
                 return str(a) == str(b)
 
         else:

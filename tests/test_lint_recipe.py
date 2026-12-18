@@ -7003,19 +7003,22 @@ def test_message_line_no_at_instantiation():
     assert str(lint).startswith("L3-L4 : ")
 
 
-def test_append_if_absent_ignores_location():
+def test_append_if_absent_includes_location():
     lints = []
-    # TODO: append_if_absent should not ignore location
     msg.r.BuildNumberMissing().append_if_absent(lints, as_string=False)
     # the same message on another line is not added again, but the one
     # already there takes its line
     msg.r.BuildNumberMissing(line_no=LineRange(2, 2)).append_if_absent(
         lints, as_string=False
     )
+    assert lints == [msg.r.BuildNumberMissing(line_no=LineRange(2, 2))]
     msg.r.BuildNumberMissing(line_no=LineRange(5, 5)).append_if_absent(
         lints, as_string=False
     )
-    assert lints == [msg.r.BuildNumberMissing(line_no=LineRange(2, 2))]
+    assert lints == [
+        msg.r.BuildNumberMissing(line_no=LineRange(2, 2)),
+        msg.r.BuildNumberMissing(line_no=LineRange(5, 5)),
+    ]
 
 
 def test_lint_recipe_plain_mapping_has_no_line_numbers():
