@@ -8,7 +8,19 @@ text, its identifier and the necessary variables.
 from dataclasses import MISSING, asdict, fields
 from inspect import cleandoc
 from string import Template
-from typing import ClassVar, Literal, Self
+from typing import ClassVar, Literal, Self, NamedTuple
+
+
+class LineRange(NamedTuple):
+    """An inclusive, 1-based range of lines in a linted file."""
+
+    start: int
+    end: int
+
+    def __str__(self) -> str:
+        if self.start == self.end:
+            return f"L{self.start}"
+        return f"L{self.start}-L{self.end}"
 
 
 class LinterMessage:
@@ -48,6 +60,11 @@ class LinterMessage:
     added_in: ClassVar[str] = "<3.56"
     #: conda-smithy version where the message was deprecated
     deprecated_in: ClassVar[str] = ""
+
+    #: Lines of the linted file the message applies to, if known.
+    #: Subclasses that take it as an argument declare it as a field.
+    line_no: LineRange | None = None
+    source_path: str | None = None
 
     @classmethod
     def examples(cls) -> list[Self]:
@@ -123,6 +140,15 @@ class LinterMessage:
         when it is immediately followed by a valid identifier that is also a
         key in ``_render_attributes()`` and must not be substituted.
         """
+        msg = self._render_message()
+        if self.line_no:
+            msg = f"{self.line_no} : {msg}"
+        if self.source_path:
+            msg = f"{self.source_path} : {msg}"
+        return msg
+
+    def _render_message(self) -> str:
+        """The rendered message text, without the source path and line prefixes."""
         message = cleandoc(self.message)
         if variables := self._render_attributes():
             return Template(message).safe_substitute(variables)
@@ -155,7 +181,10 @@ class LinterMessage:
         - `"isinstance"` will only result in an appended item if there are no other
           instances of this class in the list (potentially with other arguments).
         - `"str"` will only result in an appended item if there are no other items
-          in the list that match in string representation.
+          in the list that match in string representation. Messages with the
+          same text on different lines are different, and are both appended.
+          A message with no `line_no` matches the same text on any line; if the
+          one already there has no `line_no`, it takes this one's.
 
         If `as_string` is True, the appended `LinterMessage` is converted to
         a string (the default).
@@ -163,11 +192,23 @@ class LinterMessage:
         if test == "isinstance":
             test = lambda a, b: isinstance(a, b.__class__)
         elif test == "str":
-            test = lambda a, b: str(a) == str(b)
+
+            def test(a, b):
+                if isinstance(a, LinterMessage):
+                    return a._render_message() == b._render_message() and (
+                        a.line_no is None
+                        or b.line_no is None
+                        or a.line_no == b.line_no
+                    )
+                return str(a) == str(b)
+
         else:
             raise ValueError("`test` must be either 'isinstance' or 'str'")
 
-        if any(test(item, self) for item in iterable):
-            return
+        for item in iterable:
+            if test(item, self):
+                if isinstance(item, LinterMessage) and item.line_no is None:
+                    item.line_no = self.line_no
+                return
         # FIXME: Remove this once we remove as_string
         iterable.append(self.as_string() if as_string else self)
