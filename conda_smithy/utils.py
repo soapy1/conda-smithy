@@ -88,7 +88,8 @@ def get_feedstock_about_from_meta(meta) -> dict:
         return dict(meta.meta["about"])
 
 
-def get_yaml(allow_duplicate_keys: bool = True, preserve_quotes: bool = False):
+# TODO: maybe can not switch preserve_quotes to True by default
+def get_yaml(allow_duplicate_keys: bool = True, preserve_quotes: bool = True):
     # define global yaml API
     # roundrip-loader and allowing duplicate keys
     # for handling # [filter] / # [not filter]

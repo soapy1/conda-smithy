@@ -458,7 +458,7 @@ class LintFileList(UserList):
         return self._section.find_line(self._key, value)
 
 
-class File(LintFileSection):
+class LintFile(LintFileSection):
     def __init__(self, file_path, *args, **kwargs):
         self._file_path = file_path
         self._raw = None
